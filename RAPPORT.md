@@ -210,9 +210,41 @@ git config commit.gpgsign true
 ```
 
 Chaque commit porte désormais un champ `gpgsig`, vérifiable localement avec
-`git log --show-signature`, et affiché comme `Verified` par GitHub. La règle
-`required_signatures` a ensuite été ajoutée au ruleset `protection-main` pour que la branche
-par défaut n'accepte plus que des commits signés.
+`git log --show-signature`. La règle `required_signatures` a ensuite été ajoutée au ruleset
+`protection-main` pour que la branche par défaut n'accepte plus que des commits signés.
+
+**Signer un commit ne suffit pas à le faire afficher `Verified`.** Les trois premiers commits
+signés, ceux de la [PR #8](https://github.com/hm-950/vincitasks/pull/8), sont d'abord apparus
+`Unverified` sur GitHub, avec le motif `unknown_key` renvoyé par l'API :
+
+```
+dfcf059 verified=false reason=unknown_key
+41b4edf verified=false reason=unknown_key
+4e3ecfb verified=false reason=unknown_key
+```
+
+La cause est une étape manquante : la clé privée signait bien les commits en local, mais la
+clé publique correspondante n'avait pas encore été déclarée sur le compte GitHub avec le type
+`signing`. Il ne suffit donc pas de configurer git, il faut aussi que GitHub connaisse la clé
+pour pouvoir confronter la signature à une identité. À noter qu'une clé enregistrée comme
+`Authentication Key` ne joue aucun rôle ici : les deux types sont distincts et une même clé
+doit être déclarée séparément en `Signing Key`.
+
+Une fois la clé publique ajoutée au compte avec le bon type, GitHub a revérifié les
+signatures existantes de lui-même. Les mêmes trois commits sont désormais valides, sans
+qu'aucune réécriture d'historique n'ait été nécessaire :
+
+```
+dfcf059 verified=true reason=valid
+41b4edf verified=true reason=valid
+4e3ecfb verified=true reason=valid
+```
+
+La condition de rattachement est que l'adresse de l'auteur soit une adresse vérifiée du
+compte. Ici il s'agit de `207473682+hm-950@users.noreply.github.com`, l'adresse `noreply`
+fournie par GitHub, qui remplit ce rôle tout en évitant de publier une adresse personnelle
+dans l'historique. Le commit de la présente pull request est signé avec la même clé et
+affiché `Verified` dès sa publication, ce qui confirme que la chaîne complète fonctionne.
 
 Ce que cela protège : l'identité de l'auteur. Par défaut, les champs `user.name` et
 `user.email` d'un commit sont du texte libre que n'importe qui peut renseigner avec la valeur
@@ -252,6 +284,14 @@ au niveau du workflow n'a pas d'équivalent direct côté GitLab, où ce réglag
 du fichier et échappe donc à la revue de code.
 
 ### Difficultés rencontrées
+
+- Les premiers commits signés sont restés affichés `Unverified` avec le motif `unknown_key`
+  alors que `git log --show-signature` les validait en local. La configuration de git ne
+  suffisait pas : il manquait la déclaration de la clé publique sur le compte GitHub en type
+  `Signing Key`. La clé avait d'abord été enregistrée par erreur en `Authentication Key`, ce
+  qui ne change rien à la vérification des signatures, les deux types étant indépendants.
+  L'ajout de la clé au bon type a suffi, GitHub revérifiant les commits déjà poussés sans
+  réécriture d'historique.
 
 - La première tentative de capture d'écran était vide : la commande PowerShell utilisée
   lisait le presse-papier alors que celui-ci ne contenait aucune image. Le terminal est en
