@@ -57,9 +57,112 @@ conversation, puis fusion.
 - Pull request : https://github.com/hm-950/vincitasks/pull/2
 - Règles de contribution (CODEOWNERS et modèle de PR) : https://github.com/hm-950/vincitasks/pull/1
 
+### Premier pipeline CI (TP 1B)
+
+Le workflow `.github/workflows/ci.yml` a d'abord pris la forme d'un job unique `test` sur
+`ubuntu-latest`, déclenché sur `push` et `pull_request` vers `main`, avec des permissions
+réduites à `contents: read`. Il enchaîne checkout, installation de Python 3.12, installation
+des dépendances, `ruff check .` puis `pytest --junitxml=rapport-tests.xml`.
+
+| Mesure | Valeur |
+| --- | --- |
+| Durée totale du job `test` | 9 s |
+| Durée de l'étape `pip install -r requirements-dev.txt` (sans cache) | 4 s |
+| Délai entre le `git push` et la notification d'échec | 22 s |
+
+Pour vérifier que le pipeline détecte réellement une régression, `test_health` a été modifié
+pour attendre `ko` au lieu de `ok`, puis poussé. Le job a échoué sur la ligne suivante :
+
+```
+E       AssertionError: assert 'ok' == 'ko'
+tests/test_tasks.py:4: AssertionError
+FAILED tests/test_tasks.py::test_health - AssertionError: assert 'ok' == 'ko'
+```
+
+Le changement a ensuite été annulé avec `git revert`, et le pipeline est repassé au vert sur
+la même branche avant la fusion.
+
+**Pourquoi ce délai de 22 secondes compte pour l'équipe.** Un défaut coûte d'autant moins
+cher qu'il est trouvé près du moment où il a été introduit : à 22 secondes, le développeur a
+encore en tête le code qu'il vient d'écrire et corrige sans avoir à reconstruire le contexte.
+Si ce retour prenait vingt minutes, il serait déjà passé à autre chose et chaque correction
+imposerait un changement de contexte coûteux. Un retour rapide change aussi le comportement
+de l'équipe : on pousse volontiers de petits changements fréquents quand la vérification est
+immédiate, alors qu'un pipeline lent pousse à accumuler les modifications dans de gros lots
+plus difficiles à relire et à diagnostiquer. Enfin, tant que l'échec n'est pas signalé, la
+branche cassée reste un candidat à la fusion et un collègue peut construire son travail
+par-dessus. Le délai de retour n'est donc pas une mesure de confort, c'est ce qui détermine
+la taille du périmètre à inspecter le jour où quelque chose casse.
+
 ### Durée du pipeline avant / après cache
 
-À compléter lors de la mise en place du pipeline d'intégration continue.
+Les trois mesures portent sur l'étape `pip install -r requirements-dev.txt`, relevée sur le
+job qui installe les dépendances avec Python 3.12.
+
+| Passage | Configuration | Durée du `pip install` |
+| --- | --- | --- |
+| Avant cache (TP 1B) | job unique, aucun cache configuré | 4 s |
+| 1er passage (TP 1C) | cache pip activé mais encore vide, il est alimenté à la fin du job | 4 s |
+| 2e passage (TP 1C) | cache pip présent et restauré au début du job | 2 s |
+
+Le premier passage ne gagne rien, et c'est attendu : le cache doit d'abord être constitué
+avant de pouvoir servir. Le gain apparaît au passage suivant, où la durée d'installation est
+divisée par deux parce que les paquets sont restaurés depuis le cache au lieu d'être
+retéléchargés depuis PyPI. Le gain absolu reste modeste ici, deux secondes, parce que le
+projet ne dépend que de Flask, pytest et ruff ; sur un projet réel comptant plusieurs dizaines
+de dépendances, le même mécanisme fait tomber des installations de plusieurs minutes à
+quelques secondes. La clé du cache étant `requirements-dev.txt`, il est automatiquement
+invalidé dès qu'une dépendance change, ce qui évite de travailler sur un environnement
+périmé.
+
+### Pipeline industrialisé (TP 1C)
+
+Le workflow a ensuite été réécrit pour passer d'un script de vérification à un pipeline
+exploitable au quotidien.
+
+- **Deux jobs enchaînés par `needs`.** Le job `Lint (ruff)` s'exécute en premier et le job
+  `Tests (Python ...)` ne démarre que s'il réussit. Un code qui ne passe pas le lint ne
+  mobilise donc pas inutilement les exécuteurs de la matrice, et le rapport d'échec distingue
+  clairement un problème de forme d'un problème de comportement.
+- **Matrice `3.11` et `3.12` avec `fail-fast: false`.** L'application est validée sur les deux
+  versions de Python visées, ce qui révèle les incompatibilités avant la mise en production
+  plutôt qu'après. `fail-fast: false` empêche l'annulation des autres versions dès la première
+  en échec : on voit d'un coup si le problème touche une seule version ou toutes.
+- **Permissions minimales.** Le workflow déclare `permissions: contents: read`. Le jeton
+  fourni aux jobs est donc en lecture seule et ne peut ni pousser de commit, ni modifier une
+  release, ni ouvrir une issue. Si une dépendance ou une action tierce se révélait
+  malveillante, son pouvoir de nuisance resterait limité à la lecture d'un dépôt déjà public.
+- **Artefact JUnit publié avec `if: always()`.** Chaque version de la matrice produit
+  `rapport-tests-<version>.xml`, téléversé sous le nom `rapport-junit-py<version>`. La
+  condition `always()` est le point important : l'artefact est publié même quand les tests
+  échouent, c'est-à-dire précisément dans le cas où l'on a besoin de l'examiner.
+- **`concurrency` avec `cancel-in-progress: true`.** Le groupe `ci-${{ github.ref }}` fait
+  qu'un nouveau push sur une branche annule l'exécution encore en cours sur cette même
+  branche. On cesse de payer des minutes d'exécution pour valider un commit déjà remplacé, et
+  le résultat affiché correspond toujours au dernier état de la branche.
+- **Badge CI dans le README.** L'état de la branche `main` est visible dès la page d'accueil
+  du dépôt, sans avoir à ouvrir l'onglet Actions.
+- **Déclenchement manuel.** `workflow_dispatch` permet de relancer le pipeline sans produire
+  un commit vide.
+
+**Checks obligatoires et branches à jour.** Le ruleset `protection-main` a été complété par
+une règle `required_status_checks` portant sur les trois contextes `Lint (ruff)`,
+`Tests (Python 3.11)` et `Tests (Python 3.12)`, avec
+`strict_required_status_checks_policy: true`. Les deux moitiés comptent : la première exige
+que le pipeline soit vert, la seconde exige que la branche soit à jour avec `main` au moment
+de la fusion. Sans cette seconde condition, une PR validée sur un état ancien de `main`
+pourrait être fusionnée alors que `main` a changé entre-temps, et produire une branche
+principale cassée alors que chaque PR prise isolément était verte.
+
+La règle a été vérifiée en conditions réelles : la pull request
+[#6](https://github.com/hm-950/vincitasks/pull/6) casse volontairement `test_health`. Les
+deux jobs de tests échouent, ils sont marqués `Required`, et le bouton de fusion est
+indisponible.
+
+![Merge bloqué](docs/captures/etape12-merge-bloque.png)
+
+Cette pull request a été fermée sans fusion et sa branche supprimée, conformément à son
+objectif de démonstration.
 
 ### Difficultés rencontrées
 
