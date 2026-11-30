@@ -1,7 +1,7 @@
 # Rapport de TP – CI/CD M1
 
-Nom(s) :
-Dépôt :
+Nom(s) : Hameem Mohammed
+Dépôt : https://github.com/hm-950/vincitasks
 
 ## Jour 1 – Contrôle des changements et premier pipeline
 
@@ -17,7 +17,7 @@ le propriétaire du dépôt y est soumis comme n'importe quel contributeur.
 | `non_fast_forward` | Interdit la réécriture d'historique par `git push --force`, pour qu'un commit déjà publié ne puisse pas être effacé ou remplacé dans le dos des autres contributeurs. |
 | `pull_request` | Impose que tout changement passe par une pull request, pour qu'aucun code n'arrive sur `main` sans être passé par une étape de relecture visible et tracée. |
 | `dismiss_stale_reviews_on_push` = `true` | Annule les approbations existantes dès qu'un nouveau commit est poussé, pour qu'une PR ne soit pas fusionnée sur la foi d'une relecture qui portait sur une version antérieure du code. |
-| `required_review_thread_resolution` = `true` | Exige que toutes les conversations soient résolues avant la fusion, pour qu'une remarque de relecture ne soit pas enterrée en restant simplement sans réponse. |
+| `required_review_thread_resolution` = `true` | Exige que tout fil de discussion ouvert sur une ligne de code soit résolu avant la fusion, pour qu'une remarque de relecture ne soit pas enterrée en restant simplement sans réponse. Elle ne s'applique pas aux commentaires généraux, qui n'ouvrent pas de fil. |
 
 Deux paramètres ont été volontairement assouplis, et c'est le seul point faible assumé de
 cette configuration :
@@ -25,10 +25,15 @@ cette configuration :
 - **`required_approving_review_count` = `0`.** Je travaille seul sur ce dépôt et GitHub
   interdit d'approuver sa propre pull request : exiger une approbation bloquerait
   définitivement toute fusion. La relecture a donc bien eu lieu, mais sous forme d'un
-  commentaire laissé par un voisin sur la PR de l'étape 5, et la règle
-  `required_review_thread_resolution` garantit que ce commentaire devait être traité et
-  résolu avant que la fusion devienne possible. Dans une équipe réelle, ce compteur
-  passerait à 1 au minimum.
+  commentaire général de relecture laissé par sofyane927 sur la PR de l'étape 5, auquel
+  j'ai répondu avant de fusionner. Il faut être précis sur ce point : un commentaire général
+  n'ouvre pas de fil de discussion, il n'y avait donc rien à marquer comme résolu et la règle
+  `required_review_thread_resolution` n'a pas eu d'effet bloquant ici. Cette règle ne porte
+  que sur les commentaires en ligne, attachés à une ligne de code précise : ce sont eux qui
+  créent un fil que GitHub refuse de laisser ouvert au moment de la fusion. Elle reste donc
+  utile pour toute remarque pointant une ligne de code, mais la relecture de cette PR a reposé
+  sur ma seule discipline, pas sur une contrainte technique. Dans une équipe réelle, ce
+  compteur passerait à 1 au minimum.
 - **`require_code_owner_review` = `false`.** Le fichier `.github/CODEOWNERS` désigne
   `@hm-950` comme propriétaire de l'ensemble du dépôt, c'est-à-dire moi-même. Exiger la
   revue du code owner reviendrait à exiger ma propre approbation, ce qui retombe sur le
@@ -51,8 +56,9 @@ n'a simplement jamais pu atteindre le dépôt distant. Le dépôt local a ensuit
 
 Le champ `priority` des tâches a été ajouté en suivant le circuit imposé par le ruleset :
 branche dédiée `feat/priorite-taches`, deux commits séparés (code puis tests), pull request
-remplissant le modèle du dépôt, relecture par un voisin en commentaire, résolution de la
-conversation, puis fusion.
+remplissant le modèle du dépôt, relecture par sofyane927 sous forme d'un commentaire général
+sur la PR, réponse de ma part à ce commentaire, puis fusion. Aucun fil de discussion en ligne
+n'a été ouvert, il n'y avait donc aucune conversation à résoudre avant la fusion.
 
 - Pull request : https://github.com/hm-950/vincitasks/pull/2
 - Règles de contribution (CODEOWNERS et modèle de PR) : https://github.com/hm-950/vincitasks/pull/1
@@ -163,6 +169,87 @@ indisponible.
 
 Cette pull request a été fermée sans fusion et sa branche supprimée, conformément à son
 objectif de démonstration.
+
+### Bonus
+
+#### a. Hook pre-commit
+
+`.pre-commit-config.yaml` déclare un unique hook, `ruff`, fourni par le dépôt
+`https://github.com/astral-sh/ruff-pre-commit` épinglé à la révision `v0.7.4`. Après
+`pre-commit install`, un script est posé dans `.git/hooks/pre-commit` et s'exécute avant
+chaque commit : si le lint échoue, le commit est refusé et le code fautif ne rentre jamais
+dans l'historique.
+
+Ce hook ne remplace pas la CI, il la complète, et les deux jouent à des moments différents.
+Le hook donne un retour avant même que le commit existe, c'est-à-dire au plus près de la
+frappe, et il évite la boucle lente consistant à commiter, pousser, attendre le pipeline,
+découvrir une erreur de lint, corriger et recommencer. La CI, elle, reste indispensable parce
+qu'elle est la seule barrière que l'on ne peut pas contourner : un hook local peut être
+désinstallé, ignoré avec `git commit --no-verify`, ou tout simplement absent chez un nouveau
+contributeur qui n'a pas lancé `pre-commit install`. Le hook est une commodité pour le
+développeur, la CI est la garantie pour l'équipe. La révision du hook est épinglée pour que
+tout le monde applique exactement la même version de ruff.
+
+**Justification de la nouvelle dépendance.** `pre-commit==4.0.1` est ajouté à
+`requirements-dev.txt` et non à `requirements.txt` : c'est un outil de développement, il
+n'est jamais installé dans l'image qui fait tourner l'application en production et n'élargit
+donc pas sa surface d'attaque. La version est épinglée comme les autres dépendances du
+projet, pour que l'environnement soit reproductible. L'outil est largement utilisé, maintenu,
+et se contente d'orchestrer des hooks déjà déclarés dans le dépôt.
+
+#### b. Commits signés
+
+La signature repose sur une clé SSH dédiée, `~/.ssh/id_ed25519_signing`, distincte de toute
+clé d'authentification, et dont la partie publique est déclarée sur GitHub avec le type
+`signing`. La configuration est volontairement posée au niveau du dépôt et non en global :
+
+```
+git config gpg.format ssh
+git config user.signingkey <chemin de la clé publique>
+git config commit.gpgsign true
+```
+
+Chaque commit porte désormais un champ `gpgsig`, vérifiable localement avec
+`git log --show-signature`, et affiché comme `Verified` par GitHub. La règle
+`required_signatures` a ensuite été ajoutée au ruleset `protection-main` pour que la branche
+par défaut n'accepte plus que des commits signés.
+
+Ce que cela protège : l'identité de l'auteur. Par défaut, les champs `user.name` et
+`user.email` d'un commit sont du texte libre que n'importe qui peut renseigner avec la valeur
+de son choix. Rien n'empêche techniquement un tiers de produire un commit qui semble écrit par
+un collègue, et donc de faire passer du code pour relu ou pour légitime en s'appuyant sur la
+confiance accordée à ce nom. La signature attache au commit une preuve cryptographique que
+son auteur détenait bien la clé privée associée, et `required_signatures` transforme cette
+bonne pratique en condition d'entrée sur `main`. C'est une protection qui compte surtout le
+jour où l'on doit répondre à la question « qui a introduit ce changement », par exemple lors
+d'un audit ou après un incident.
+
+#### c. Équivalent GitLab CI
+
+Le fichier `.gitlab-ci.yml` reproduit le pipeline GitHub Actions avec les mécanismes propres à
+GitLab. **Il est écrit à titre d'exercice de comparaison mais n'a pas été exécuté sur
+GitLab.com, faute de projet GitLab miroir du dépôt.** Sa syntaxe a été validée localement.
+
+| Besoin | GitHub Actions | GitLab CI |
+| --- | --- | --- |
+| Déclencheurs | `on: push` / `pull_request` sur `main`, plus `workflow_dispatch` | `workflow: rules` filtrant sur `$CI_PIPELINE_SOURCE == "merge_request_event"` et `$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH`, le déclenchement manuel étant natif dans l'interface |
+| Organisation du travail | des `jobs` nommés, exécutés en parallèle par défaut | des `stages` ordonnés, les `jobs` d'un même stage tournant en parallèle |
+| Dépendance entre travaux | `needs: lint` | `needs: [lint]`, qui comme son homologue permet de démarrer sans attendre tout le stage précédent |
+| Matrice de versions | `strategy.matrix.python-version` avec `fail-fast: false` | `parallel.matrix` avec une variable `PYTHON_VERSION`, sans annulation croisée par défaut |
+| Environnement d'exécution | `runs-on: ubuntu-latest` plus `actions/setup-python` | `image: python:$PYTHON_VERSION-slim`, l'image Docker porte directement la version |
+| Cache des dépendances | `cache: pip` et `cache-dependency-path` gérés par `actions/setup-python` | bloc `cache` explicite avec `key.files: [requirements-dev.txt]` et `PIP_CACHE_DIR` pointant dans le répertoire du projet |
+| Artefacts et rapports de test | `actions/upload-artifact@v4` avec `if: always()` | `artifacts.when: always` et `artifacts.reports.junit`, qui en plus intègre les résultats dans l'interface de la merge request |
+| Annulation des exécutions obsolètes | `concurrency` avec `cancel-in-progress: true` | `interruptible: true` sur les jobs, combiné au réglage d'auto-annulation du projet |
+| Permissions du jeton | `permissions: contents: read`, déclaratif dans le workflow | pas d'équivalent déclaratif par job : le périmètre du `CI_JOB_TOKEN` se règle au niveau du projet |
+
+Les deux outils résolvent les mêmes problèmes et la traduction d'un pipeline de l'un vers
+l'autre est largement mécanique, ce qui limite le risque d'enfermement chez un fournisseur.
+Les différences tiennent surtout à la philosophie : GitHub Actions s'appuie sur des actions
+réutilisables publiées par des tiers, là où GitLab privilégie des mots-clés intégrés et une
+image Docker explicite, ce qui rend le pipeline plus lisible et réduit la dépendance à du code
+externe. Le point le moins bien traduit est celui des permissions, car la restriction du jeton
+au niveau du workflow n'a pas d'équivalent direct côté GitLab, où ce réglage se fait en dehors
+du fichier et échappe donc à la revue de code.
 
 ### Difficultés rencontrées
 
