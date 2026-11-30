@@ -1,0 +1,54 @@
+# Equivalent GitLab CI du workflow GitHub Actions .github/workflows/ci.yml.
+# Ce fichier n'est pas execute : le projet n'existe que sur GitHub.
+
+stages:
+  - lint
+  - test
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - when: never
+
+.pip_cache: &pip_cache
+  key:
+    files:
+      - requirements-dev.txt
+  paths:
+    - .cache/pip
+
+lint:
+  stage: lint
+  image: python:3.12-slim
+  interruptible: true
+  cache:
+    <<: *pip_cache
+  before_script:
+    - pip install -r requirements-dev.txt
+  script:
+    - ruff check .
+
+test:
+  stage: test
+  image: python:$PYTHON_VERSION-slim
+  needs: [lint]
+  interruptible: true
+  parallel:
+    matrix:
+      - PYTHON_VERSION: ["3.11", "3.12"]
+  cache:
+    <<: *pip_cache
+  before_script:
+    - pip install -r requirements-dev.txt
+  script:
+    - pytest --junitxml=rapport-tests-$PYTHON_VERSION.xml
+  artifacts:
+    when: always
+    paths:
+      - rapport-tests-$PYTHON_VERSION.xml
+    reports:
+      junit: rapport-tests-$PYTHON_VERSION.xml
