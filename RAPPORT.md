@@ -556,6 +556,135 @@ Node.js 24. Le pipeline fonctionne, mais ces versions d'actions devront être mi
 vers des versions majeures compatibles avant le retrait définitif de Node.js 20.
 
 
+### TP 2C · Release versionnée et retour arrière
+
+#### Release automatique sur les tags
+
+Un job `release` a été ajouté à `cd.yml`. Il ne s'exécute que sur les tags
+(`if: startsWith(github.ref, 'refs/tags/v')`), après `deploy-production`, et ne dispose que de
+`contents: write`. Il appelle `gh release create "$GITHUB_REF_NAME" --generate-notes
+--verify-tag`, en s'authentifiant avec le `GITHUB_TOKEN` du run.
+
+Deux détails comptent. L'ordre d'abord : la release est créée après la mise en production, pas
+avant, donc une release publiée correspond toujours à du code réellement déployé et non à un
+simple artefact de build. Le `checkout` ensuite, configuré avec `fetch-depth: 0` : sans
+l'historique complet, `--generate-notes` ne peut pas comparer le tag au précédent et produire
+la liste des changements.
+
+Vérification : la release [v1.1.0](https://github.com/hm-950/vincitasks/releases/tag/v1.1.0) a
+été publiée automatiquement le 1er décembre 2026 à 14:15:27 UTC, à l'issue du run CD déclenché
+par le tag. Sur le run déclenché par un push sur `main`, le job `release` apparaît bien en
+`skipped`.
+
+#### Pourquoi 1.1.0 est un incrément mineur
+
+Le versionnement sémantique répond à une seule question : qu'est-ce que ce changement impose à
+celui qui consomme l'application. Un incrément majeur signale une rupture qui obligera
+l'appelant à modifier son code, un incrément mineur un ajout rétrocompatible, un correctif une
+correction sans changement de comportement attendu.
+
+Entre `v1.0.0` et `v1.1.0`, le contenu réel est le suivant :
+
+| Commit | Nature |
+| --- | --- |
+| `c71eeb2` | déploiement continu en recette et en production, scripts et jobs |
+| `87043d0` | job de release automatique et workflow de retour arrière |
+| `e966af8`, `1ffb784`, `d449220` | documentation et rapport |
+
+Aucun de ces changements ne modifie le contrat de l'API : les mêmes requêtes produisent les
+mêmes réponses, aucun champ n'a disparu, aucun format n'a changé. Un client écrit pour la
+`1.0.0` fonctionne sans modification sur la `1.1.0`. L'incrément majeur est donc exclu.
+
+Le choix entre mineur et correctif mérite d'être explicité, parce que ce qui est livré ici
+n'est pas un correctif de bogue : ce sont de nouvelles capacités, livrées en plus de
+l'existant. Le périmètre est celui de la chaîne de livraison plutôt que celui du code
+applicatif, mais la règle reste la même, et `1.1.0` est le bon numéro.
+
+Une précision honnête s'impose sur l'énoncé du TP, qui présente `1.1.0` comme la version
+apportant le champ `priority`. Ce n'est pas le cas dans ce dépôt : ce champ a été ajouté au
+jour 1 et était déjà présent dans la `1.0.0`, comme le montre `git show v1.0.0:app/routes.py`.
+Le raisonnement sémantique reste identique, mais appliqué au contenu réel du tag plutôt qu'à
+un contenu supposé. S'il avait fallu illustrer l'ajout du champ `priority`, c'est bien un
+incrément mineur qu'il aurait appelé : un champ optionnel, doté d'une valeur par défaut
+`normale`, qui n'oblige aucun client existant à changer quoi que ce soit.
+
+#### Workflow de retour arrière
+
+`.github/workflows/rollback.yml` déclare le workflow « Rollback production », déclenché
+manuellement par `workflow_dispatch` avec une entrée obligatoire `version`. Il s'exécute dans
+l'environnement `production`, donc soumis à la même approbation qu'un déploiement normal, et
+ne dispose que de `contents: read` et `packages: read`.
+
+Le job procède en quatre temps. Il vérifie d'abord que l'image existe réellement sur le
+registre, avec `docker manifest inspect`, et s'arrête sur un message explicite sinon plutôt
+que d'échouer plus loin sur une erreur obscure de `docker run`. Il déploie ensuite l'image
+demandée avec le script de déploiement habituel. Il lance le test de fumée avec la version
+demandée, ce qui vérifie que c'est bien l'ancienne version qui répond et non celle que l'on
+cherchait à retirer. Il publie enfin un résumé contenant la version, l'image, le digest et
+l'auteur du déclenchement.
+
+Le garde-fou d'existence a été vérifié :
+
+| Version demandée | Résultat |
+| --- | --- |
+| `1.0.0` | image trouvée, le retour arrière se poursuit |
+| `9.9.9` | `L'image ghcr.io/hm-950/vincitasks:9.9.9 est introuvable sur le registre. Retour arrière interrompu.` puis sortie en échec |
+
+Faire passer un retour arrière par l'environnement `production` est un choix délibéré. Il
+serait tentant de dispenser d'approbation une procédure d'urgence, mais un retour arrière
+reste une modification de ce qui tourne en production : il mérite la même trace et la même
+validation humaine qu'une mise en production, d'autant qu'il est souvent déclenché dans
+l'urgence, c'est-à-dire exactement quand les erreurs se produisent.
+
+#### Exercice d'incident : retour de la 1.1.0 vers la 1.0.0
+
+Scénario : le support déclare la `1.1.0` défectueuse, il faut restaurer la `1.0.0`.
+
+| Heure (UTC) | Événement |
+| --- | --- |
+| 14:16:31 | Décision de revenir en arrière, déclenchement du workflow avec `version = 1.0.0` |
+| 14:16:31 à 14:17:52 | Attente de l'approbation humaine de l'environnement `production` |
+| 14:17:52 | Approbation accordée, démarrage du job |
+| 14:17:54 à 14:17:58 | Vérification de l'image : `Image trouvée : ghcr.io/hm-950/vincitasks:1.0.0` |
+| 14:17:58 à 14:18:02 | Déploiement de l'image `1.0.0` en production |
+| 14:18:02 à 14:18:04 | Test de fumée réussi : l'application répond bien `1.0.0` |
+
+**Temps de restauration mesuré : 93 secondes**, soit 1 minute et 33 secondes entre la décision
+et la confirmation que l'ancienne version répond.
+
+La décomposition est plus instructive que le total. L'exécution technique n'occupe que
+12 secondes : 4 pour vérifier l'image, 4 pour la déployer, 2 pour le test de fumée. Les
+81 secondes restantes, soit 87 % du délai, sont de l'attente humaine entre la demande
+d'approbation et le clic. Autrement dit, le pipeline n'est pas le facteur limitant ; c'est la
+disponibilité de la personne habilitée qui l'est.
+
+**Deux pistes pour réduire ce temps.**
+
+D'abord, agir sur les 87 % : la notification et l'astreinte. L'approbation n'est aujourd'hui
+visible que par celui qui pense à ouvrir l'onglet Actions. Brancher une alerte vers le canal
+d'astreinte, avec un lien direct vers l'écran d'approbation, et désigner plusieurs
+approbateurs plutôt qu'un seul, supprimerait l'essentiel du délai sans rien retirer au
+contrôle. La règle d'approbation est conservée, c'est le temps de la joindre qui disparaît.
+
+Ensuite, agir sur la décision elle-même, qui n'est pas comptée ici mais qui domine le délai
+réel en situation d'incident. Dans cet exercice, la version saine était connue d'avance. En
+production, le temps perdu est celui qu'il faut pour savoir qu'il y a un problème et vers
+quelle version revenir. Deux mesures le réduisent : une supervision qui détecte la dégradation
+automatiquement au lieu d'attendre un signalement du support, et une valeur par défaut au
+workflow pointant la dernière version connue saine, pour que l'opérateur n'ait pas à retrouver
+un numéro sous pression.
+
+#### Points d'attention relevés
+
+- Le résumé du retour arrière affiche le digest du manifeste `linux/amd64` et non celui de
+  l'index d'image multi-plateforme, parce que la commande de lecture retient la première
+  empreinte rencontrée. Cela n'a aucun effet sur le déploiement, qui se fait par le tag
+  demandé conformément à l'énoncé, mais le champ affiché mérite d'être lu comme tel.
+- Contrairement aux déploiements du TP 2B, qui utilisent une référence par digest, le retour
+  arrière déploie par tag, comme le demande l'énoncé. C'est acceptable parce que les tags de
+  version sont figés par convention, mais déployer par digest serait plus strict : un tag
+  `1.0.0` reste techniquement déplaçable.
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
