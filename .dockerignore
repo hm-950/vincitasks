@@ -1,0 +1,18 @@
+# Historique et outillage local
+.git
+.github
+.venv
+__pycache__/
+*.pyc
+.pytest_cache
+.ruff_cache
+
+# Hors image : tests, base locale, documentation et configs CI
+tests
+*.db
+docs
+RAPPORT.md
+rapport-tests*.xml
+.gitlab-ci.yml
+.pre-commit-config.yaml
+.env
