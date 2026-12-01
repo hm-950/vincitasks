@@ -465,6 +465,21 @@ Vérifier la version, et pas seulement que l'application répond, est le point i
 déploiement qui laisserait tourner l'ancienne version passerait un simple test de
 disponibilité, alors qu'il échoue ici.
 
+Les deux scripts ont été exercés en local contre l'image `vincitasks:local`, avant toute
+publication, pour vérifier qu'ils réussissent et surtout qu'ils échouent quand il le faut.
+
+| Commande | Attendu | Obtenu |
+| --- | --- | --- |
+| `bash scripts/deploy.sh local-test vincitasks:local` | conteneur lancé | `Déploiement de vincitasks:local sur local-test`, conteneur démarré |
+| `bash scripts/smoke-test.sh 0.0.1-local` | succès | sortie `0`, après un premier essai infructueux (`curl: (52) Empty reply from server`) le temps que gunicorn démarre |
+| `bash scripts/smoke-test.sh 9.9.9` | échec | sortie `1`, `Version inattendue : {"status":"ok","version":"0.0.1-local"}` |
+
+Le deuxième cas valide la boucle de réessai : sans elle, le test aurait échoué sur le premier
+appel alors que l'application était simplement en train de démarrer. Le troisième est le plus
+utile des trois, parce qu'un test qui ne sait pas échouer ne prouve rien : il montre qu'un
+déploiement servant la mauvaise version fait bien tomber le pipeline au lieu de passer
+inaperçu.
+
 #### Sorties du job `image` et déploiement par digest
 
 Le job `image` expose deux sorties consommées par les jobs de déploiement via
