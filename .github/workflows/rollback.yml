@@ -1,0 +1,73 @@
+name: Rollback production
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version a restaurer, telle qu'elle est taguee sur le registre (par exemple 1.0.0)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Connexion a GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # La version demandee passe par l'environnement et n'est jamais interpolee
+      # dans le corps du script : elle reste une donnee, jamais du code.
+      - name: Verification de l'existence de l'image
+        id: verif
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:${VERSION}"
+          if ! docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "::error::L'image ${IMAGE} est introuvable sur le registre. Retour arriere interrompu."
+            exit 1
+          fi
+          DIGEST=$(docker manifest inspect -v "$IMAGE" | grep -o '"digest": "sha256:[a-f0-9]*"' | head -1 | cut -d'"' -f4)
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Image trouvee : ${IMAGE} (${DIGEST})"
+
+      - name: Deploiement de la version demandee
+        env:
+          IMAGE: ${{ steps.verif.outputs.image }}
+        run: bash scripts/deploy.sh production "$IMAGE"
+
+      - name: Test de fumee
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash scripts/smoke-test.sh "$VERSION"
+
+      - name: Resume du retour arriere
+        env:
+          IMAGE: ${{ steps.verif.outputs.image }}
+          DIGEST: ${{ steps.verif.outputs.digest }}
+          VERSION: ${{ inputs.version }}
+          AUTEUR: ${{ github.actor }}
+        run: |
+          {
+            echo "## Retour arriere en production"
+            echo
+            echo "| Information | Valeur |"
+            echo "| --- | --- |"
+            echo "| Version restauree | \`${VERSION}\` |"
+            echo "| Image | \`${IMAGE}\` |"
+            echo "| Digest | \`${DIGEST}\` |"
+            echo "| Declenche par | \`${AUTEUR}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
