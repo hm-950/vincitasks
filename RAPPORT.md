@@ -410,6 +410,137 @@ il désigne des octets précis, ne peut pas être réattribué, et c'est donc lu
 référencer quand on veut qu'un déploiement soit réellement reproductible.
 
 
+### TP 2B · Déploiement continu en recette et en production
+
+#### Les environnements et leurs règles
+
+Deux environnements GitHub ont été créés : `recette` et `production`. Un job qui déclare
+`environment:` hérite de leurs règles de protection avant même de démarrer.
+
+| Environnement | Reviewers obligatoires | Prevent self-review | Contournement par les administrateurs | Branches et tags autorisés |
+| --- | --- | --- | --- | --- |
+| `recette` | aucun | sans objet | sans objet | `main` (branche), `v*` (tag) |
+| `production` | `hm-950` | désactivé | désactivé | `main` (branche), `v*` (tag) |
+
+- **Recette sans approbation.** La recette doit refléter `main` en continu : tout ce qui est
+  fusionné y part automatiquement, ce qui permet de valider chaque changement dans un
+  environnement réaliste sans attendre personne.
+- **Production avec approbation.** Le job `deploy-production` reste bloqué tant qu'un
+  reviewer désigné n'a pas validé. C'est la porte de décision humaine du processus : on ne
+  met en production qu'après avoir constaté que la recette est saine.
+- **Prevent self-review désactivé.** Je travaille seul et je suis donc à la fois celui qui
+  déclenche le déploiement et le seul reviewer possible. Activer l'option bloquerait
+  définitivement toute mise en production. En binôme, elle doit être activée : la personne
+  qui a poussé le changement ne peut alors pas valider sa propre mise en production, ce qui
+  impose réellement un second regard (principe des quatre yeux).
+- **Contournement par les administrateurs désactivé.** GitHub coche par défaut l'option
+  « Allow administrators to bypass configured protection rules ». En tant que propriétaire
+  du dépôt, j'aurais donc pu déployer en production sans approbation. L'option a été
+  décochée pour que l'approbation soit obligatoire pour tout le monde, administrateur compris.
+- **Branches et tags restreints.** Seuls `main` et les tags `v*` peuvent viser ces
+  environnements. Une branche de travail ne peut donc jamais déployer, même si quelqu'un
+  modifie le workflow sur cette branche.
+
+#### Fins de ligne : le fichier `.gitattributes`
+
+Le fichier contient une seule règle : `*.sh text eol=lf`. Sous Windows, Git convertit
+par défaut les fins de ligne en CRLF dans la copie de travail. Un script bash en CRLF échoue
+sur le runner Linux, car le caractère `\r` est lu comme faisant partie des commandes. La
+règle force les scripts en LF quel que soit le poste qui les modifie. Pour la même raison
+de compatibilité Windows, les scripts sont appelés avec `bash scripts/deploy.sh ...` plutôt
+qu'exécutés directement : Git sous Windows ne conserve pas le droit d'exécution.
+
+#### Les scripts de déploiement
+
+- **`scripts/deploy.sh <environnement> <image>`** supprime le conteneur précédent de
+  l'environnement s'il existe, puis lance la nouvelle image sur le port 8000. Le conteneur
+  porte le nom de l'environnement (`vincitasks-recette`, `vincitasks-production`), ce qui
+  rend le redéploiement idempotent.
+- **`scripts/smoke-test.sh <version attendue>`** interroge `/health` jusqu'à 20 fois, toutes
+  les 2 secondes. Il réussit uniquement si l'application répond **et** renvoie exactement la
+  version attendue. Il échoue avec « Version inattendue » si une autre version répond, et
+  avec « L'application ne répond pas » au bout de 40 secondes sans réponse.
+
+Vérifier la version, et pas seulement que l'application répond, est le point important : un
+déploiement qui laisserait tourner l'ancienne version passerait un simple test de
+disponibilité, alors qu'il échoue ici.
+
+#### Sorties du job `image` et déploiement par digest
+
+Le job `image` expose deux sorties consommées par les jobs de déploiement via
+`needs.image.outputs` :
+
+| Sortie | Origine | Valeur lors du run #4 |
+| --- | --- | --- |
+| `version` | `steps.meta.outputs.version` | `sha-c71eeb2` |
+| `image` | `ghcr.io/${GITHUB_REPOSITORY,,}@<digest>` construit à partir de `steps.build.outputs.digest` | `ghcr.io/hm-950/vincitasks@sha256:ab1420dfe8edbdf5aff5180969162319c2d3f8758958de20297bd8362f50ac4b` |
+
+Lors d'un push sur `main`, la version calculée par `metadata-action` est le tag `sha-<commit>`,
+qui est aussi la valeur injectée dans `APP_VERSION` au build. Le test de fumée vérifie donc
+que le conteneur déployé répond bien `sha-c71eeb2`. Lors d'un push de tag `v1.1.0`, ce sera
+`1.1.0`.
+
+Le digest est transmis au script par une variable d'environnement (`env: DIGEST`) et non
+par une interpolation `${{ }}` dans le corps de la commande : la valeur reste une donnée et
+ne peut jamais être interprétée comme du code shell.
+
+Les deux environnements déploient **la même référence par digest**. Un tag peut être déplacé
+entre le passage en recette et le passage en production, un digest non : ce qui a été validé
+en recette est donc, octet pour octet, ce qui part en production.
+
+#### Permissions par job
+
+Le workflow déclare `permissions: {}` par défaut, et chaque job ne remonte que ce dont il a
+besoin.
+
+| Job | Permissions | Justification |
+| --- | --- | --- |
+| `image` | `contents: read`, `packages: write` | lire le code, publier l'image sur GHCR |
+| `deploy-recette` | `contents: read`, `packages: read` | `packages: read` pour tirer l'image ; `contents: read` pour qu'`actions/checkout` récupère `scripts/` |
+| `deploy-production` | `contents: read`, `packages: read` | identique à la recette |
+
+Le PDF ne mentionnait que `packages: read` pour les jobs de déploiement. `contents: read` a
+été ajouté parce que ces jobs exécutent les scripts du dépôt et doivent donc le récupérer.
+Aucun job de déploiement ne peut écrire dans le dépôt ni publier d'image : une étape
+compromise pendant un déploiement ne pourrait pas modifier l'artefact qu'elle déploie.
+Aucun secret n'est écrit en clair : l'authentification à GHCR utilise le `GITHUB_TOKEN`,
+valable uniquement le temps du run.
+
+#### Déroulé réel du processus complet (run CD #4)
+
+La fusion de la PR #12 dans `main` a déclenché le run
+[CD #4](https://github.com/hm-950/vincitasks/actions/runs/46657756606). Heures de Paris.
+
+| Heure | Événement |
+| --- | --- |
+| 14:34:26 | Push sur `main` (fusion de la PR #12), démarrage du run |
+| 14:34:28 à 14:34:51 | Job `image` : construction et publication (23 s, cache de build réutilisé à 44 %) |
+| 14:34:57 à 14:35:08 | Job `deploy-recette` : déploiement par digest puis test de fumée réussi (11 s) |
+| 14:35:08 | `deploy-production` en attente : « production waiting for review » |
+| 14:38:23 | Approbation par `hm-950` : « Recette OK (test de fumée passé), mise en production validée. » |
+| 14:38:24 à 14:38:37 | Job `deploy-production` : déploiement, test de fumée réussi, résumé publié (13 s) |
+
+La partie automatique du pipeline, de la fusion à une recette validée, prend environ
+40 secondes. L'essentiel de la durée totale (4 min 12 s) est le temps d'attente de la
+décision humaine. C'est voulu : l'approbation est un point de contrôle, pas une étape
+technique à optimiser.
+
+Écran d'attente d'approbation :
+
+![Production en attente d'approbation](docs/captures/etape7-attente-approbation.png)
+
+Résumé publié par le job de production (image par digest, version, commit, auteur) :
+
+![Résumé du déploiement en production](docs/captures/etape7-resume-deploiement.png)
+
+#### Point d'attention relevé
+
+Le run affiche un avertissement : les actions `actions/checkout@v4` et `docker/*` ciblent
+Node.js 20, désormais déprécié sur les runners GitHub, et sont exécutées de force sous
+Node.js 24. Le pipeline fonctionne, mais ces versions d'actions devront être mises à jour
+vers des versions majeures compatibles avant le retrait définitif de Node.js 20.
+
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
