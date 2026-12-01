@@ -305,6 +305,111 @@ du fichier et échappe donc à la revue de code.
 
 ## Jour 2 – Build, versionnement et déploiement continu
 
+### TP 2A · Construire et publier l'image
+
+#### Le Dockerfile et ses exigences
+
+| Exigence | Comment elle est remplie |
+| --- | --- |
+| Construction multi-stage | Une première étape `FROM python:3.12-slim AS build` installe les dépendances dans `/install` avec `pip install --prefix=/install`. L'image finale repart d'une base propre et ne récupère que ce répertoire, avec `COPY --from=build /install /usr/local`. Ni pip, ni les fichiers temporaires, ni rien de l'étape de construction ne subsiste dans l'image livrée. |
+| Image de base légère | `python:3.12-slim` dans les deux étapes, au lieu de l'image `python:3.12` complète qui embarque une chaîne de compilation et de nombreux outils système inutiles à l'exécution. |
+| Exécution sans privilèges | `RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin vincitasks` puis `USER 10001`. L'utilisateur n'a ni répertoire personnel ni shell de connexion. |
+| Serveur d'application | `CMD ["gunicorn", "-b", "0.0.0.0:8000", "wsgi:app"]`, et non le serveur de développement de Flask, qui n'est ni conçu ni supporté pour un usage en production. |
+| Version injectée à la construction | `ARG APP_VERSION=0.0.0-dev` puis `ENV APP_VERSION=${APP_VERSION}`. La version n'est pas écrite en dur dans le code : elle est fournie par `--build-arg` en local et par le pipeline en CI, et l'application la renvoie sur `/health`. |
+| Emplacement de la base hors du code | `ENV VINCITASKS_DB=/tmp/vincitasks.db`. Le chemin est une variable d'environnement, donc modifiable au déploiement sans reconstruire l'image, et la base n'est pas écrite dans l'arborescence applicative. |
+| Sonde de santé | `HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3` appelant `/health`. L'image `slim` ne contient pas `curl` : la sonde passe donc par `urllib.request`, issu de la bibliothèque standard de Python déjà présente, plutôt que d'ajouter un paquet uniquement pour tester. |
+| Ordre des couches pensé pour le cache | `requirements.txt` est copié seul et les dépendances installées avant que le code applicatif n'arrive dans l'image. Une modification de `app/` n'invalide donc pas la couche d'installation. Pour la même raison, `ARG APP_VERSION` est déclaré après les copies lourdes : changer de numéro de version ne force pas la reconstruction de tout ce qui précède. |
+
+Le `.dockerignore` exclut `.git` et `.github`, `.venv`, `__pycache__/`, `*.pyc`,
+`.pytest_cache` et `.ruff_cache`, ainsi que `tests`, `*.db`, `docs`, `RAPPORT.md`,
+`rapport-tests*.xml`, `.gitlab-ci.yml`, `.pre-commit-config.yaml` et `.env`. Trois raisons à
+cela. La taille d'abord : tout ce qui n'est pas exclu est envoyé au démon Docker comme
+contexte de build, et l'historique git ou un environnement virtuel pèsent bien plus lourd que
+le code lui-même. La sécurité ensuite : `.git` contient tout l'historique du dépôt, `*.db` une
+base locale et `.env` d'éventuels secrets, autant de choses qui n'ont rien à faire dans une
+image distribuable. La justesse du cache enfin : sans ces exclusions, un simple `git commit`
+ou l'exécution des tests modifierait le contexte et invaliderait des couches sans aucune
+raison fonctionnelle.
+
+#### Résultats des tests en local
+
+Image construite avec `docker build --build-arg APP_VERSION=0.0.1-local -t vincitasks:local .`
+puis lancée avec `docker run -d --name vt -p 8000:8000 vincitasks:local`.
+
+| Vérification | Résultat obtenu |
+| --- | --- |
+| `curl.exe http://localhost:8000/health` | `{"status":"ok","version":"0.0.1-local"}` |
+| `docker exec vt id` | `uid=10001(vincitasks) gid=10001(vincitasks) groups=10001(vincitasks)` |
+| `docker inspect --format "{{.State.Health.Status}}" vt` | `healthy` |
+
+La valeur `0.0.1-local` renvoyée par `/health` confirme que `--build-arg` traverse bien toute
+la chaîne jusqu'à la réponse de l'application, et la sortie de `id` confirme que le processus
+ne tourne pas en root.
+
+#### Comparaison des tailles d'image
+
+La même image a été reconstruite à partir de `python:3.12` complète dans les deux étapes, au
+moyen d'un Dockerfile temporaire placé hors du dépôt puis supprimé, afin de ne pas laisser un
+fichier de comparaison dans l'historique.
+
+| Image de base | Taille | Écart |
+| --- | --- | --- |
+| `python:3.12-slim` | 196 MB | référence |
+| `python:3.12` | 1.62 GB | 1.43 GB de plus, soit environ 8 fois la taille |
+
+L'écart ne vient pas de l'application, identique dans les deux cas, mais de la base : l'image
+complète embarque une chaîne de compilation, des bibliothèques de développement et divers
+outils système dont l'exécution de l'API n'a aucun besoin. Cela coûte deux fois. En temps
+d'abord, à chaque téléchargement de l'image par un exécuteur de CI ou un nœud de production.
+En risque ensuite, parce que chaque paquet présent dans l'image est un paquet susceptible de
+se voir attribuer une vulnérabilité, qu'il faudra trier et corriger même si l'application ne
+l'utilise jamais. Réduire la base est donc à la fois une optimisation et une mesure de
+sécurité.
+
+#### Le pipeline de publication
+
+Le workflow `.github/workflows/cd.yml` est distinct de la CI, parce qu'il répond à une autre
+question : la CI dit si le code est correct, le CD produit l'artefact livrable.
+
+- **Déclencheurs.** `push` sur `main` et sur les tags `v*.*.*`. Les branches de travail ne
+  publient donc rien : une image n'est produite que pour un état déjà relu et fusionné, ou
+  pour une version explicitement étiquetée.
+- **Permissions.** Le workflow déclare `permissions: {}` au niveau global, c'est-à-dire aucun
+  droit par défaut, puis le seul job remonte strictement les deux dont il a besoin :
+  `contents: read` pour récupérer le code et `packages: write` pour publier l'image. Cette
+  façon de faire inverse la logique habituelle : plutôt que de retirer des droits accordés
+  d'office, on part de zéro et on ajoute uniquement le nécessaire, ce qui rend toute dérive
+  future visible en revue de code. L'authentification au registre utilise le `GITHUB_TOKEN`
+  fourni automatiquement par GitHub Actions, dont la validité est limitée à la durée du run :
+  aucun jeton personnel n'est créé, stocké ni exposé en clair.
+- **Tags produits.** `docker/metadata-action` calcule `type=sha`, qui donne un tag
+  `sha-<commit court>` pour tout push sur `main`, et `type=semver,pattern={{version}}`, qui
+  donne le numéro de version nu lorsqu'un tag git `v1.0.0` est poussé. Le tag `latest` est
+  ajouté automatiquement sur la version la plus récente. Chaque image publiée reste ainsi
+  rattachable au commit exact qui l'a produite.
+- **Cache.** `cache-from: type=gha` et `cache-to: type=gha,mode=max` stockent les couches
+  intermédiaires dans le cache de GitHub Actions. Combiné à l'ordre des couches du
+  Dockerfile, cela évite de réinstaller les dépendances à chaque construction tant que
+  `requirements.txt` n'a pas changé. Le mode `max` conserve aussi les couches des étapes
+  intermédiaires, ce qui est utile précisément parce que la construction est multi-stage.
+
+#### Version 1.0.0 : tag et digest
+
+Le tag git `v1.0.0` a déclenché une exécution du workflow CD, qui a publié l'image sur
+`ghcr.io/hm-950/vincitasks`. Les trois tags `1.0.0`, `sha-e4f2dd1` et `latest` désignent la
+même image, dont le digest est :
+
+```
+sha256:d97680c6f25c593497c59b114899058257be697b32eb084bd9b5c282d997945a
+```
+
+Un tag est une étiquette modifiable, un simple nom que l'on peut déplacer à tout moment vers
+une autre image, si bien que `1.0.0` aujourd'hui et `1.0.0` dans six mois ne garantissent pas
+le même contenu. Un digest est au contraire l'empreinte cryptographique du contenu lui-même :
+il désigne des octets précis, ne peut pas être réattribué, et c'est donc lui qu'il faut
+référencer quand on veut qu'un déploiement soit réellement reproductible.
+
+
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
