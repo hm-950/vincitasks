@@ -1,0 +1,11 @@
+# Empreintes gitleaks des secrets REVOQUES (PSSI R1 : revocation sous 24 h).
+# Une empreinte n'est ajoutee ici qu'apres revocation effective du secret chez
+# son fournisseur : le secret reste dans l'historique Git mais n'a plus de valeur.
+
+# Cle d'acces au stockage (STORAGE_ACCESS_KEY_ID), commit 7f448d3
+# Revoquee le 2026-12-02, remplacee par une variable d'environnement
+7f448d31f50094e7e794144613f8c19037493960:app/config.py:aws-access-token:9
+
+# Cle secrete du stockage (STORAGE_SECRET_ACCESS_KEY), commit 7f448d3
+# Revoquee le 2026-12-02, remplacee par une variable d'environnement
+7f448d31f50094e7e794144613f8c19037493960:app/config.py:generic-api-key:10

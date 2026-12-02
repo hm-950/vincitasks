@@ -687,4 +687,192 @@ un numéro sous pression.
 
 ## Jour 3 – Sécurité dans le pipeline (secrets, SAST, SCA)
 
+### TP 3A · Chasse aux secrets et durcissement
+
+Outils utilisés en local : gitleaks 8.30.1, bandit 1.9.4, pre-commit. En CI, l'action
+`gitleaks/gitleaks-action` v2.3.9 embarque gitleaks 8.24.3.
+
+#### Étape 1 · Inventaire des secrets
+
+`gitleaks git -v` sur les 16 commits du dépôt, complété par le scan complet réalisé en CI :
+
+| Fichier et ligne | Règle gitleaks | Vrai secret ou faux positif ? | Justification |
+| --- | --- | --- | --- |
+| `app/config.py:10` (commit `7f448d3`) | `generic-api-key` | Vrai secret | `STORAGE_SECRET_ACCESS_KEY` : chaîne aléatoire de 40 caractères (entropie 5,13), format d'une clé secrète de stockage objet. Détecté par les deux versions de gitleaks. |
+| `app/config.py:9` (commit `7f448d3`) | `aws-access-token` | Vrai secret | `STORAGE_ACCESS_KEY_ID` au format d'un identifiant de clé AWS (`AKIA` + 16 caractères). Détecté uniquement par gitleaks 8.24.3 (CI) : la 8.30.1 n'accepte plus que l'alphabet base32 réel des clés AWS (`A-Z2-7`), or la valeur contient `0` et `1`. |
+| `app/config.py:8` | aucune | Vrai secret non détecté (faux négatif) | `SECRET_KEY = "vinci-super-secret-key-2026"` signe les sessions Flask. Valeur lisible, d'entropie faible, sans format connu : aucune règle gitleaks ne la retient. |
+
+`bandit -r app wsgi.py` lève deux alertes B105 (`hardcoded_password_string`, sévérité basse) :
+`app/config.py:8` (`SECRET_KEY`) et `app/config.py:10` (`STORAGE_SECRET_ACCESS_KEY`). Il signale
+aussi B104 (`wsgi.py:6`, écoute sur `0.0.0.0`), B608 (`app/routes.py:74`, requête SQL construite
+par concaténation) et B506 (`app/routes.py:82`, `yaml.load` non sûr), qui relèvent de l'analyse
+statique traitée dans la suite du jour 3.
+
+**Les deux outils ne trouvent pas les mêmes choses**, parce qu'ils ne regardent ni la même
+chose ni au même endroit :
+
+- bandit analyse l'arbre syntaxique du code Python actuel et se fonde sur le **nom** de la
+  variable (`secret`, `password`, `token`...). Il voit donc `SECRET_KEY`, mais pas
+  `STORAGE_ACCESS_KEY_ID`, dont le nom ne contient aucun de ces mots.
+- gitleaks analyse le **contenu** (expressions régulières de formats connus et entropie), sur
+  tout type de fichier et sur **tout l'historique Git**. Il voit la clé au format AWS et la
+  chaîne aléatoire, mais pas une phrase lisible comme `vinci-super-secret-key-2026`.
+
+Les deux sont complémentaires : aucun ne couvre seul l'inventaire, et seul gitleaks voit un
+secret déjà retiré du code mais resté dans un ancien commit.
+
+#### Étape 2 · Procédure de remédiation (si les secrets étaient réels)
+
+1. **Révoquer d'abord, nettoyer ensuite.** Dès la détection, révoquer ou faire tourner chaque
+   secret chez son fournisseur : désactiver puis supprimer la clé d'accès au stockage, générer
+   une nouvelle `SECRET_KEY`. Le dépôt étant public, il faut considérer le secret comme déjà
+   copié : le retirer du code ne protège de rien tant qu'il reste valide. La PSSI (R1) impose
+   la révocation sous 24 heures.
+2. **Remettre le service en état** avec les nouveaux secrets, stockés dans le gestionnaire de
+   secrets (secrets d'environnement GitHub ici), puis redéployer. Changer `SECRET_KEY`
+   invalide les sessions en cours : c'est voulu.
+3. **Prévenir** : le RSSI immédiatement (incident de sécurité), le responsable du compte de
+   stockage, l'équipe (pour que personne ne réutilise l'ancienne valeur) et, si des données
+   personnelles ont pu être lues, le DPO, qui juge de la notification à la CNIL sous 72 heures.
+4. **Vérifier l'absence d'usage frauduleux** : journaux d'accès du fournisseur (CloudTrail ou
+   équivalent) pour la clé révoquée depuis la date du commit `7f448d3`, adresses IP et
+   opérations inhabituelles (lecture massive, création de ressources), facturation anormale.
+   Pour `SECRET_KEY`, rechercher des sessions forgées dans les journaux applicatifs.
+5. **Corriger la cause** : externaliser les secrets (étape 3), bloquer la récidive en CI et
+   avant le commit (étape 4), consigner l'empreinte des secrets révoqués dans
+   `.gitleaksignore`.
+
+**Faut-il réécrire l'historique Git ?**
+
+- Avantages : le secret disparaît du dépôt, les scanners ne le remontent plus, un futur clone
+  ne le contient plus.
+- Risques : réécriture de tous les SHA à partir du commit concerné, donc push forcé sur `main`
+  (interdit par notre ruleset), clones et branches de tous les contributeurs à refaire,
+  signatures de commits, tags et références de PR cassés, traçabilité d'audit dégradée.
+- Ce que cela ne résout pas : le secret a déjà été exposé. Il peut exister dans des forks, des
+  clones, des caches, des archives ou des logs. Seule la révocation neutralise le risque.
+
+Décision : on ne réécrit pas l'historique. Le secret est révoqué, il n'a donc plus de valeur,
+et son empreinte est documentée dans `.gitleaksignore` avec sa date de révocation. La
+réécriture se justifierait seulement pour un secret impossible à révoquer (donnée personnelle,
+clé privée sans rotation possible), en coordination avec le support GitHub pour purger les
+caches.
+
+#### Étape 3 · Externalisation des secrets
+
+- `app/config.py` : `SECRET_KEY`, `STORAGE_ACCESS_KEY_ID` et `STORAGE_SECRET_ACCESS_KEY` sont
+  lus par `os.environ.get("NOM", "")`. Plus aucune valeur sensible dans le code.
+- Secret d'environnement `SECRET_KEY` créé dans **Settings › Environments › production**, avec
+  une valeur aléatoire de 64 caractères générée localement et jamais affichée.
+- `scripts/deploy.sh` lance le conteneur avec `-e SECRET_KEY` sans valeur : Docker reprend la
+  variable de l'environnement du job, la valeur n'apparaît ni dans le script ni dans la ligne
+  de commande. Les jobs `deploy-production` (`cd.yml`) et `rollback` (`rollback.yml`) la
+  fournissent par `env: SECRET_KEY: ${{ secrets.SECRET_KEY }}`. En recette, le secret n'existe
+  pas et la variable n'est simplement pas transmise.
+- Tests : 9 tests verts, ruff vert. Déploiement en production réussi après la fusion de la
+  PR #17, et le log du job affiche `SECRET_KEY: ***` : GitHub masque la valeur.
+
+#### Étape 4 · gitleaks en CI et en pre-commit
+
+`.github/workflows/security.yml` contient le job `Secrets (gitleaks)` (checkout avec
+`fetch-depth: 0`, action épinglée par SHA, droits `contents: read` et `pull-requests: read`,
+commentaires de PR désactivés pour ne pas avoir besoin d'écriture).
+
+**Le job échoue-t-il alors que les secrets ont été retirés ?** Cela dépend de ce qu'il scanne.
+Sur la PR #17, il est passé : sur un événement `pull_request`, l'action ne scanne que les
+commits de la PR, et ceux-ci ne font que **supprimer** les secrets. Sur un scan complet
+(`workflow_dispatch` sur `main`, run
+[46868967469](https://github.com/hm-950/vincitasks/actions/runs/46868967469)), il échoue avec
+2 fuites. La raison : gitleaks lit l'historique, pas seulement l'état actuel. Le commit
+`7f448d3` contient toujours les valeurs, et n'importe qui peut les relire avec
+`git show 7f448d3:app/config.py`. Retirer un secret du code ne le retire pas de Git.
+
+![Scan complet de l'historique en échec](docs/captures/tp3a-gitleaks-ci-echec.png)
+
+![Les deux secrets trouvés dans le commit 7f448d3](docs/captures/tp3a-gitleaks-ci-fuites.png)
+
+`.gitleaksignore` liste les deux empreintes (`Fingerprint`) des secrets, avec la mention
+« révoquée le 2026-12-02 ». Une empreinte ne doit y entrer qu'après révocation effective :
+le fichier documente une dette soldée, il ne sert pas à faire taire l'outil.
+
+`.pre-commit-config.yaml` ajoute le hook `gitleaks` (v8.30.1) à ruff, installé par
+`pre-commit install`. Tentative de commit d'un fichier contenant `ghp_` suivi de 36
+caractères : hook `Detect hardcoded secrets` en échec, règle `github-pat`, commit refusé
+(code de sortie 1).
+
+![Commit refusé par le hook gitleaks](docs/captures/tp3a-precommit-refus.png)
+
+Enfin, **Secret scanning** et **Push protection** sont activés sur le dépôt (Settings › Code
+security). C'est une troisième barrière, côté GitHub : elle bloque un push contenant un jeton
+reconnu même si le poste du développeur n'a pas le hook pre-commit.
+
+![Secret Protection et Push protection activés](docs/captures/tp3a-secret-scanning.png)
+
+#### Étape 5 · Durcissement des workflows
+
+| Mesure | `ci.yml` | `cd.yml` | `rollback.yml` | `security.yml` |
+| --- | --- | --- | --- | --- |
+| `permissions: {}` au niveau du workflow | ajouté (était `contents: read`) | déjà en place | déjà en place | oui |
+| Droits job par job | `contents: read` sur `lint` et `test` | `image` : `packages: write`, déploiements : `packages: read`, `release` : `contents: write` | `contents: read`, `packages: read` | `contents: read`, `pull-requests: read` |
+| `persist-credentials: false` | 2 checkouts | 4 checkouts | 1 checkout | 1 checkout |
+| Actions épinglées par SHA complet | checkout, setup-python, upload-artifact | checkout, setup-buildx, login, metadata, build-push | checkout, login | checkout, gitleaks-action |
+
+Aucun job ne pousse sur le dépôt : même `release` crée la release par l'API avec `GH_TOKEN`,
+sans passer par les identifiants Git du checkout, d'où `persist-credentials: false` partout.
+
+Toutes les actions sont épinglées, pas seulement les deux demandées, sur le SHA du dernier tag
+de la version majeure déjà utilisée (par exemple
+`actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0`). Un tag est déplaçable :
+si le compte d'un éditeur d'action est compromis, `@v4` peut pointer demain sur du code
+malveillant qui lirait nos secrets. Un SHA est immuable. Le commentaire garde la version
+lisible et permet à Dependabot de proposer les mises à jour.
+
+Aucune commande `run:` n'utilise `${{ github.event... }}`. Par cohérence, la seule
+interpolation restante dans un `run:` (`${{ matrix.python-version }}` dans `ci.yml`) passe
+désormais par une variable d'environnement, comme le digest et la version dans `cd.yml` et
+`rollback.yml`.
+
+#### Étape 6 · Dependabot
+
+`.github/dependabot.yml` surveille `pip`, `github-actions` et `docker` à la racine, chaque
+semaine, avec des préfixes Conventional Commits (`build(deps)`, `ci(deps)`). Dès la fusion,
+Dependabot a ouvert les PR suivantes, laissées ouvertes à ce stade :
+
+| PR | Écosystème | Mise à jour |
+| --- | --- | --- |
+| #18 | pip | werkzeug 3.0.3 → 3.1.9 |
+| #19 | pip | pre-commit 4.0.1 → 4.7.0 |
+| #20 | pip | pytest 8.3.3 → 9.2.0 (majeure) |
+| #21 | pip | jinja2 3.1.4 → 3.1.6 |
+| #22 | pip | flask 3.0.3 → 3.1.3 |
+| #23 | github-actions | actions/checkout 4.4.0 → 7.0.1 (majeure) |
+| #24 | github-actions | docker/metadata-action 5.10.0 → 6.2.0 (majeure) |
+| #25 | github-actions | actions/upload-artifact 4.6.2 → 7.0.2 (majeure) |
+| #26 | github-actions | docker/setup-buildx-action 3.12.0 → 4.4.1 (majeure) |
+| #27 | github-actions | gitleaks/gitleaks-action 2.3.9 → 3.0.0 (majeure) |
+| #28 | docker | image de base python 3.12-slim → 3.15-slim |
+
+![PR ouvertes par Dependabot](docs/captures/tp3a-dependabot-pr.png)
+
+Observations :
+
+- Dependabot ouvre au plus 5 PR par écosystème par défaut : les autres mises à jour pip et
+  actions (dont `setup-python`, `login-action`, `build-push-action`) attendront la fermeture
+  des premières.
+- Les PR d'actions mettent à jour le SHA épinglé **et** le commentaire de version :
+  l'épinglage par SHA ne fige pas le dépôt, il rend chaque montée de version explicite et
+  relue.
+- Les montées majeures (pytest 9, checkout 7, gitleaks-action 3...) demandent une lecture des
+  notes de version avant fusion. Elles régleraient aussi l'avertissement « Node.js 20 is
+  deprecated » affiché par les actions v4.
+- La PR #22 (Flask 3.1.3) est **rouge** : Flask 3.1 exige Werkzeug 3.1 ou plus, alors que
+  `requirements.txt` épingle encore Werkzeug 3.0.3, et pip refuse de résoudre le conflit. Elle
+  ne peut passer qu'avec la PR #18 (Werkzeug 3.1.9). C'est exactement le rôle de la CI sur les
+  PR Dependabot : une mise à jour incohérente est arrêtée avant d'atteindre `main`.
+- La PR #28 change la version mineure de Python de l'image (3.12 vers 3.15) : à valider avec
+  la matrice de tests, qui couvre aujourd'hui 3.11 et 3.12 seulement.
+
+Ces PR passent par le même circuit que les nôtres (CI, gitleaks, branche à jour), aucune n'est
+fusionnée avant revue.
+
 ## Jour 4 – DAST, non-régression, performance du pipeline
