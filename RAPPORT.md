@@ -801,6 +801,11 @@ secrets révoqués sont reconnus, et tout nouveau secret ferait de nouveau écho
 
 ![Scan complet vert après .gitleaksignore](docs/captures/tp3a-gitleaks-ci-vert.png)
 
+Le check `Secrets (gitleaks)` a ensuite été ajouté aux checks obligatoires du ruleset
+`protection-main`, aux côtés de `Lint (ruff)` et des deux jobs de tests. Une PR qui introduit
+un secret ne peut donc plus être fusionnée : la règle R1 de la PSSI n'est plus seulement
+contrôlée, elle est imposée.
+
 `.pre-commit-config.yaml` ajoute le hook `gitleaks` (v8.30.1) à ruff, installé par
 `pre-commit install`. Tentative de commit d'un fichier contenant `ghp_` suivi de 36
 caractères : hook `Detect hardcoded secrets` en échec, règle `github-pat`, commit refusé
