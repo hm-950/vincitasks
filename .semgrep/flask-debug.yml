@@ -1,0 +1,15 @@
+rules:
+  - id: vincitasks-flask-debug-interdit
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Mode debug Flask interdit (PSSI R4) : le debogueur Werkzeug permet
+      d'executer du code Python a distance depuis le navigateur.
+    metadata:
+      cwe: "CWE-489: Active Debug Code"
+      owasp: "A05:2021 - Security Misconfiguration"
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: $APP.debug = True
+      - pattern: $APP.config["DEBUG"] = True
+      - pattern: $APP.config.update(..., DEBUG=True, ...)
