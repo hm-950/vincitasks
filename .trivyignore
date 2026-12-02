@@ -1,0 +1,20 @@
+# Exceptions Trivy (PSSI R8 : derogation justifiee, validee par le RSSI,
+# 30 jours maximum). Trivy lit ce fichier automatiquement a la racine du depot.
+#
+# Etat au 2026-12-02 : aucune vulnerabilite HIGH ou CRITICAL sans correctif
+# (pip-audit et Trivy sont propres). L'entree ci-dessous est FICTIVE : elle
+# montre le format attendu et ne correspond a aucune CVE reelle.
+#
+# Identifiant    : CVE-0000-00000 (fictif)
+# Composant      : libexemple 1.2.3 (paquet Debian de l'image de base)
+# Justification  : aucun correctif publie par Debian ; la fonction vulnerable
+#                  (decodage de fichiers distants) n'est jamais appelee par
+#                  VinciTasks, qui ne manipule que du JSON et du YAML.
+# Mesure de suivi: scan hebdomadaire (cron du lundi), retrait de l'exception
+#                  des qu'un correctif est publie.
+# Valide par     : RSSI VinciTasks (validation fictive, exercice TP 3C)
+# Demande par    : Hameem Mohammed
+# Date d'effet   : 2026-12-02
+# Expiration     : 2027-01-01 (30 jours). Passee cette date, Trivy ignore
+#                  l'exception et le job "Image (trivy, SBOM)" echoue a nouveau.
+CVE-0000-00000 exp:2027-01-01
