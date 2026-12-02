@@ -86,6 +86,10 @@ jobs:
         with:
           languages: python
           queries: security-extended
+          # Le fichier de test de la regle Semgrep contient debug=True expres
+          config: |
+            paths-ignore:
+              - .semgrep
 
       - uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
         with:
