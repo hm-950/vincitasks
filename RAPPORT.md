@@ -795,6 +795,12 @@ commits de la PR, et ceux-ci ne font que **supprimer** les secrets. Sur un scan 
 « révoquée le 2026-12-02 ». Une empreinte ne doit y entrer qu'après révocation effective :
 le fichier documente une dette soldée, il ne sert pas à faire taire l'outil.
 
+Après fusion de `.gitleaksignore` (PR #29), le même scan complet sur `main` passe au vert (run
+[46871415475](https://github.com/hm-950/vincitasks/actions/runs/46871415475)) : les deux
+secrets révoqués sont reconnus, et tout nouveau secret ferait de nouveau échouer le job.
+
+![Scan complet vert après .gitleaksignore](docs/captures/tp3a-gitleaks-ci-vert.png)
+
 `.pre-commit-config.yaml` ajoute le hook `gitleaks` (v8.30.1) à ruff, installé par
 `pre-commit install`. Tentative de commit d'un fichier contenant `ghp_` suivi de 36
 caractères : hook `Detect hardcoded secrets` en échec, règle `github-pat`, commit refusé
