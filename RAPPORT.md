@@ -466,25 +466,30 @@ distinctes**. Sévérités prises dans la base Trivy :
 
 Ma lecture de ces résultats :
 
-- Le job `sca` est bloqué par **pip-audit et pas par Trivy**. Les 13 CVE sont Medium ou Low, sous le seuil de Trivy
-  ; pip-audit, lui, n'a pas de seuil. Il est donc plus strict que R3, qui ne vise que High et Critical. Je trouve
-  ça défendable puisque tout est corrigeable, mais c'est un choix à assumer.
-- La seule High de l'image vient de la **base Debian**, pas de notre code. Reconstruire sur une base à jour suffit,
-  et c'est pour ça qu'on scanne l'image en plus des dépendances.
-- Semgrep et bandit trouvent les mêmes trois défauts, mais Semgrep est plus sûr de lui sur le SQL : son analyse de
-  flux suit `request.args.get("q")` jusqu'à `execute()`. C'est une vraie injection SQL. Le `yaml.load` avec
-  `yaml.Loader` sur le corps de la requête permet d'instancier des objets arbitraires. Le `0.0.0.0` avec
-  `debug=True` ne sert qu'au lancement direct de `wsgi.py` (la prod passe par gunicorn), mais reste risqué.
-- `dependabot-missing-cooldown` : sans délai, Dependabot propose une version publiée la veille, qui pourrait être
-  piégée puis retirée.
-
-Je laisse ces anomalies en place pour l'instant : le TP demande de montrer que le pipeline les détecte et les
-bloque, la correction vient ensuite.
+- Le job `sca` est bloqué par **pip-audit et pas par Trivy** : les 13 CVE sont Medium ou Low, sous le seuil de
+  Trivy, alors que pip-audit n'a pas de seuil. Il est donc plus strict que R3, ce que je trouve défendable.
+- La seule High de l'image vient de la **base Debian**, pas de notre code : d'où l'intérêt de scanner l'image.
+- Semgrep est plus sûr de lui que bandit sur le SQL, car il suit `request.args.get("q")` jusqu'à `execute()` :
+  c'est une vraie injection. `yaml.Loader` sur le corps de la requête permet d'instancier des objets arbitraires.
 
 J'ai rendu `SAST (bandit)`, `SCA (pip-audit, trivy)` et `Image (trivy, SBOM)` obligatoires, en plus de `Secrets
-(gitleaks)`, du lint et des tests. Semgrep n'y est pas, il est non bloquant par choix. Conséquence : tant que ces
-failles ne sont pas corrigées, aucune PR ne peut être fusionnée, même une PR de documentation, parce que les jobs
-analysent tout le dépôt et pas seulement le diff. C'est pour ça que j'ai fusionné le rapport du TP 3B juste avant
-d'activer ces checks. Le verrou sera levé en corrigeant, pas par une dérogation.
+(gitleaks)`, du lint et des tests (Semgrep reste non bloquant). Résultat : plus aucune PR ne passait, même de la
+documentation, car les jobs analysent tout le dépôt. J'ai fusionné le rapport 3B juste avant d'activer ces checks.
+
+**Corrections.** Pour lever le verrou, j'ai corrigé au lieu de déroger (PR
+[#34](https://github.com/hm-950/vincitasks/pull/34)) :
+
+| Problème | Correction | Vérification |
+| --- | --- | --- |
+| Injection SQL (`routes.py:74`) | requête paramétrée `LIKE ?` | test : `%' OR 1=1 --` renvoyait toutes les tâches, maintenant aucune |
+| `yaml.load` (`routes.py:82`) | `yaml.safe_load`, erreur 400 si YAML invalide | test : `!!python/object/apply:os.system` refusé |
+| `0.0.0.0` + debug (`wsgi.py:6`) | `127.0.0.1`, sans debug (la prod reste sur gunicorn) | bandit et Semgrep : 0 alerte |
+| 13 CVE pip | Flask 3.1.3, Werkzeug 3.1.9, Jinja2 3.1.6, requests 2.34.2 | `pip-audit` : aucune vulnérabilité |
+| CVE-2026-124851 (`libzstd1`) | `apt-get upgrade` dans l'image finale | Trivy image : 0 High/Critical, 201 MB, toujours uid 10001 |
+| Pas de délai Dependabot | `cooldown: default-days: 7` | Semgrep : 0 alerte |
+
+J'ai écrit le test d'injection avant de corriger : il échouait sur l'ancien code, il passe maintenant (12 tests au
+total). Point à retenir sur l'image : l'image officielle `python:3.12-slim` n'était pas encore reconstruite avec le
+correctif Debian, d'où la mise à jour dans notre Dockerfile. Les PR Dependabot #18, #21 et #22 deviennent inutiles.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
