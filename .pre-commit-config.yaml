@@ -3,3 +3,9 @@ repos:
     rev: v0.7.4
     hooks:
       - id: ruff
+
+  # Bloque le commit si un secret est detecte dans les fichiers indexes
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
