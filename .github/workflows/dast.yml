@@ -6,6 +6,7 @@ on:
   workflow_run:
     workflows: [CD]
     types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 permissions: {}
@@ -14,15 +15,20 @@ jobs:
   zap:
     name: DAST (ZAP baseline)
     runs-on: ubuntu-latest
-    # Uniquement si le CD a reussi (ou lancement manuel)
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    # Uniquement apres un CD reussi declenche par un push sur main (ou a la main).
+    # Jamais apres un run issu d'une PR : pas de code non relu execute ici.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
     permissions:
       contents: read
     steps:
-      # On scanne exactement le commit que le CD vient de livrer
+      # Pas de ref : on prend main (code relu et fusionne), et non le head_sha
+      # du run declencheur, comme le recommande la regle Semgrep
+      # workflow-run-target-code-checkout
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
 
       - name: Construction de l'image
