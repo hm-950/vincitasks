@@ -475,21 +475,102 @@ Ma lecture de ces résultats :
 J'ai rendu `SAST (bandit)`, `SCA (pip-audit, trivy)` et `Image (trivy, SBOM)` obligatoires, en plus de `Secrets
 (gitleaks)`, du lint et des tests (Semgrep reste non bloquant). Résultat : plus aucune PR ne passait, même de la
 documentation, car les jobs analysent tout le dépôt. J'ai fusionné le rapport 3B juste avant d'activer ces checks.
+Je n'ai pas voulu lever ce verrou par une dérogation : c'est la correction qui l'a levé (TP 3C).
 
-**Corrections.** Pour lever le verrou, j'ai corrigé au lieu de déroger (PR
-[#34](https://github.com/hm-950/vincitasks/pull/34)) :
+### TP 3C · Remédiation, non-régression et conformité
 
-| Problème | Correction | Vérification |
-| --- | --- | --- |
-| Injection SQL (`routes.py:74`) | requête paramétrée `LIKE ?` | test : `%' OR 1=1 --` renvoyait toutes les tâches, maintenant aucune |
-| `yaml.load` (`routes.py:82`) | `yaml.safe_load`, erreur 400 si YAML invalide | test : `!!python/object/apply:os.system` refusé |
-| `0.0.0.0` + debug (`wsgi.py:6`) | `127.0.0.1`, sans debug (la prod reste sur gunicorn) | bandit et Semgrep : 0 alerte |
-| 13 CVE pip | Flask 3.1.3, Werkzeug 3.1.9, Jinja2 3.1.6, requests 2.34.2 | `pip-audit` : aucune vulnérabilité |
-| CVE-2026-124851 (`libzstd1`) | `apt-get upgrade` dans l'image finale | Trivy image : 0 High/Critical, 201 MB, toujours uid 10001 |
-| Pas de délai Dependabot | `cooldown: default-days: 7` | Semgrep : 0 alerte |
+Un point d'honnêteté sur l'ordre : comme `main` était bloqué, j'ai corrigé le code et les dépendances un peu en
+avance, dans la PR [#34](https://github.com/hm-950/vincitasks/pull/34), en écrivant d'abord le test d'injection SQL.
+Pour le TP 3C (branche `fix/securite`, PR [#35](https://github.com/hm-950/vincitasks/pull/35)), j'ai regroupé les
+tests demandés dans `tests/test_security.py` et je les ai rejoués sur l'ancien code (commit `eded05a`) puis sur le
+code corrigé, pour garder la preuve « échec puis succès » sur chaque faille.
 
-J'ai écrit le test d'injection avant de corriger : il échouait sur l'ancien code, il passe maintenant (12 tests au
-total). Point à retenir sur l'image : l'image officielle `python:3.12-slim` n'était pas encore reconstruite avec le
-correctif Debian, d'où la mise à jour dans notre Dockerfile. Les PR Dependabot #18, #21 et #22 deviennent inutiles.
+**Étape 9 · Corriger le code.**
+
+| Faille | Correction | Test de non-régression | Ancien code | Corrigé |
+| --- | --- | --- | --- | --- |
+| Injection SQL (`routes.py:74`) | requête paramétrée `LIKE ?` | `?q=' OR '1'='1` ne renvoie aucune tâche | échec : toutes les tâches | succès |
+| `yaml.load` (`routes.py:82`) | `yaml.safe_load`, 400 si YAML invalide | `!!python/object/apply:os.system` refusé (400) | échec : 201 | succès |
+| Mode debug (`wsgi.py:6`) | `debug=True` retiré | lecture de `wsgi.py` (AST) : pas de `debug=True` | échec | succès |
+| Écoute `0.0.0.0` (`wsgi.py:6`) | `127.0.0.1`, la prod reste sur gunicorn | pas de `host="0.0.0.0"` | échec | succès |
+
+J'ai ajouté deux tests témoins (recherche normale et import YAML valide) qui passent sur les deux versions. Ils
+vérifient que la correction ne casse pas la fonctionnalité. Au total : 4 échecs et 2 succès sur l'ancien code,
+6 succès sur le nouveau, et 15 tests dans la suite complète.
+
+![Tests de sécurité : ancien code puis code corrigé](docs/captures/tp3c-tests-avant-apres.png)
+
+Pour les deux tests sur `wsgi.py`, je lis le fichier avec le module `ast` au lieu de le lancer. Démarrer le serveur
+de développement dans un test serait lent, et ça ouvrirait justement le port qu'on veut protéger.
+
+**Étape 10 · Dépendances.** Je me suis servi de pip-audit et des PR Dependabot pour choisir les versions :
+
+| Paquet | Avant | Après | CVE corrigées |
+| --- | --- | --- | --- |
+| Flask | 3.0.3 | 3.1.3 | 1 |
+| Werkzeug | 3.0.3 | 3.1.9 | 6 |
+| Jinja2 | 3.1.4 | 3.1.6 | 3 |
+| requests | 2.31.0 | 2.34.2 | 3 |
+
+Flask 3.1 exige Werkzeug 3.1 : les deux montent ensemble, ce qui règle le conflit vu sur la PR #22. Les tests
+passent et `pip-audit -r requirements.txt` répond « No known vulnerabilities found ». Dependabot a ensuite fermé de
+lui-même ses PR devenues inutiles (#18, #21, #22, #28). Pour l'image, `python:3.12-slim` n'avait pas encore été
+reconstruite avec le correctif de `libzstd1`. J'ai donc ajouté `apt-get upgrade` dans l'étape finale du Dockerfile :
+Trivy ne trouve plus de High ou Critical, l'image fait 201 MB (+5 MB) et tourne toujours en uid 10001. J'ai aussi
+ajouté un `cooldown` de 7 jours à Dependabot, ce qui a fermé les 3 alertes Semgrep restantes. Code scanning est
+passé à 0 alerte ouverte.
+
+**Étape 11 · Exception documentée.** Après correction, aucune vulnérabilité High ou Critical ne reste sans
+correctif. `.trivyignore` contient donc une exception **fictive**, sur un identifiant qui ne correspond à rien
+(`CVE-0000-00000`), pour montrer le format : identifiant, composant, justification, mesure de suivi, validé par,
+demandeur, date d'effet et expiration. La ligne active est `CVE-0000-00000 exp:2027-01-01`. Le suffixe `exp:` est
+compris par Trivy : passé le 1er janvier 2027 (30 jours, règle R8), l'exception tombe toute seule et le job
+redevient rouge. Je préfère ça à un simple commentaire : la date limite est appliquée par l'outil, pas par la
+mémoire de quelqu'un.
+
+**Étape 12 · Matrice de conformité PSSI.**
+
+| Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
+| --- | --- | --- | --- | --- |
+| R1 Secrets | gitleaks sur tout l'historique, hook pre-commit gitleaks, Secret scanning + Push protection | job `Secrets (gitleaks)` (obligatoire), poste du développeur, GitHub | runs gitleaks, `.gitleaksignore` daté | une phrase lisible comme l'ancienne `SECRET_KEY` passe ; le hook peut être absent ; la révocation sous 24 h reste manuelle |
+| R2 Revue et approbation | PR obligatoire, conversations résolues, approbation de l'environnement `production` | ruleset `protection-main`, job `deploy-production` | historique des PR, approbations tracées dans Actions | **partiellement couverte** : je suis seul, donc 0 approbation de PR et « prevent self-review » désactivé. Proposition : 1 approbation minimum et self-review interdit dès qu'on est deux |
+| R3 Vulnérabilités High/Critical | pip-audit, Trivy fs et Trivy image, scan hebdomadaire | jobs `SCA` et `Image` (obligatoires), cron du lundi | logs des jobs, Code scanning | un scan du lundi qui échoue ne retire pas la version déjà en production ; `ignore-unfixed` masque les failles sans correctif |
+| R4 Analyse du code | bandit (bloquant dès Medium), Semgrep et CodeQL (rapport), règle maison `debug=True` | jobs `SAST (bandit)` obligatoire, `SAST (semgrep)`, `SAST (codeql)` | SARIF dans Code scanning | Semgrep et CodeQL ne bloquent pas : une alerte Medium vue seulement par eux passe. Proposition : rendre Semgrep bloquant sur ERROR |
+| R5 Images | base `python:3.12-slim`, uid 10001, scan Trivy, signature cosign | Dockerfile, job `Image`, `cd.yml` | scan de l'image, signature vérifiée avant déploiement | le scan porte sur l'image construite en PR ; `cd.yml` reconstruit l'image à la fusion sans la rescanner. Proposition : scanner dans `cd.yml` avant le push |
+| R6 SBOM | SBOM CycloneDX généré par Trivy | job `Image (trivy, SBOM)` | artefact `sbom-cyclonedx` | gardé 90 jours seulement et pas rattaché à la release. Proposition : joindre le SBOM à la release (`gh release upload`) ou en attestation cosign |
+| R7 Moindre privilège, coffre | `permissions: {}` puis droits par job, `persist-credentials: false`, actions épinglées par SHA, secret d'environnement | tous les workflows, environnement `production` | fichiers de workflow relus en PR, `SECRET_KEY: ***` dans les logs | les secrets GitHub ne sont pas un vrai coffre (pas de rotation automatique ni d'audit fin). Proposition : Vault ou un gestionnaire cloud via OIDC |
+| R8 Dérogations | `.trivyignore` avec `exp:` | job `Image` et `SCA` | fichier versionné, relu en PR | la validation du RSSI n'est qu'un commentaire ; `.gitleaksignore` et `# nosec` n'expirent pas. Proposition : faire approuver ces fichiers via CODEOWNERS par le RSSI |
+| R9 Tests dynamiques | **non couverte** | aucun | aucune | aucun DAST sur la recette. Proposition : un scan OWASP ZAP baseline sur la recette avant `deploy-production` (prévu au jour 4) |
+| R10 Conservation 90 jours | rétention par défaut des logs Actions, `retention-days: 90` sur le SBOM | paramètres du dépôt, `upload-artifact` | expiration affichée sur l'artefact (2 mars 2027) | un administrateur peut réduire la rétention ; rien n'est exporté hors de GitHub. Proposition : archiver logs et preuves dans un stockage externe |
+
+Ce tableau m'a surtout montré que « contrôlé » ne veut pas dire « conforme ». R2 et R9 sont les deux vrais trous :
+le premier vient de mon travail en solo, le second sera traité au jour 4.
+
+**Bonus.**
+
+- *Règle Semgrep maison.* `.semgrep/flask-debug.yml` interdit `debug=True` sous quatre formes (`app.run(debug=True)`,
+  `app.debug = True`, `app.config["DEBUG"] = True`, `config.update(DEBUG=True)`). Ses cas de test sont dans
+  `.semgrep/flask-debug.py` (`semgrep --test` : « All tests passed »). Sur l'ancien `wsgi.py` elle trouve 1 alerte,
+  sur le dépôt corrigé 0. Le dossier `.semgrep/` est exclu des cibles du scan, sinon le fichier de test déclencherait
+  sa propre règle.
+- *CodeQL.* Le job `SAST (codeql)` (`init` et `analyze` v3, `queries: security-extended`) tourne en parallèle des
+  autres, sans bloquer. Sur la PR #35, CodeQL a passé 50 règles en 2 min 09 s, Semgrep 565 règles en 1 min 43 s.
+  Semgrep : 0 résultat. CodeQL : 1 résultat, `py/flask-debug` (High) sur `.semgrep/flask-debug.py:9`, c'est-à-dire
+  le fichier de test de ma règle maison, que Semgrep exclut. Ça montre que CodeQL couvre `debug=True` sans règle
+  supplémentaire, là où il m'a fallu en écrire une pour Semgrep. J'ai ensuite exclu `.semgrep/` de CodeQL
+  (`paths-ignore`). Ma lecture : CodeQL compile une base de données du code et suit les flux de données entre
+  fonctions, il est plus précis mais plus lent et limité aux langages supportés. Semgrep est plus rapide et
+  beaucoup plus facile à étendre. Je n'ai pas pu comparer les deux sur l'ancien code (il aurait fallu pousser une
+  branche avec le code vulnérable) ; la comparaison porte donc sur le code corrigé.
+- *Signature cosign sans clé.* Le job `image` reçoit `id-token: write`. cosign échange le jeton OIDC du run contre un
+  certificat éphémère et signe l'image **par digest**, sans aucune clé à stocker. Avant chaque déploiement,
+  `cosign verify` vérifie que la signature vient bien de `cd.yml` de ce dépôt (identité du certificat et émetteur
+  `token.actions.githubusercontent.com`). Une image poussée à la main sur GHCR serait refusée. Premier run après la
+  fusion de la PR #35 ([CD 47066787281](https://github.com/hm-950/vincitasks/actions/runs/47066787281)) : image
+  signée, signature vérifiée en recette puis en production. En local, `cosign verify` répond « no signatures
+  found » (code 10) sur l'ancienne image `1.0.0`, jamais signée, et valide la nouvelle. Limite : le workflow de
+  rollback ne vérifie pas la signature, puisque les anciennes versions ne sont pas signées.
+
+![Signature vérifiée avant la mise en production](docs/captures/tp3c-cosign-verify.png)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
