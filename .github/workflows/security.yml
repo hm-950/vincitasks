@@ -54,8 +54,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # .semgrep/ contient la regle maison et son fichier de test (qui declenche
+      # volontairement la regle) : il est exclu des cibles analysees
       - name: Analyse semgrep
-        run: semgrep scan --config p/python --config p/owasp-top-ten --sarif --output semgrep.sarif
+        run: >
+          semgrep scan --config p/python --config p/owasp-top-ten
+          --config .semgrep/flask-debug.yml --exclude .semgrep
+          --sarif --output semgrep.sarif
 
       - name: Publication dans Code scanning
         if: success() || failure()
@@ -63,6 +68,32 @@ jobs:
         with:
           sarif_file: semgrep.sarif
           category: semgrep
+
+  # Bonus : seconde analyse statique (CodeQL, requetes security-extended),
+  # non bloquante, pour comparer avec Semgrep dans Code scanning.
+  codeql:
+    name: SAST (codeql)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        with:
+          languages: python
+          queries: security-extended
+          # Le fichier de test de la regle Semgrep contient debug=True expres
+          config: |
+            paths-ignore:
+              - .semgrep
+
+      - uses: github/codeql-action/analyze@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.39.5
+        with:
+          category: codeql
 
   # Analyse statique Python. Bloquante a partir de la severite moyenne (PSSI R4).
   bandit:
