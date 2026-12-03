@@ -9,8 +9,8 @@ from app.routes import bp
 EN_TETES_SECURITE = {
     # Le navigateur respecte le Content-Type annoncé (ZAP 10021)
     "X-Content-Type-Options": "nosniff",
-    # API JSON : aucune ressource à charger, aucune mise en cadre (ZAP 10038)
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    # API JSON : rien à charger, ni cadre ni formulaire (ZAP 10038 et 10055)
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'none'",
     # Pas de données de tâches dans un cache partagé ou du navigateur
     "Cache-Control": "no-store",
     # Réponses lisibles seulement par la même origine (ZAP 90004)
