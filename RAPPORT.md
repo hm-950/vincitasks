@@ -104,15 +104,12 @@ d'exister. Le hook ne remplace pas la CI : il se désactive avec `--no-verify` e
 jamais l'installer. Le hook fait gagner du temps au développeur, la CI reste la vraie garantie. `pre-commit==4.0.1`
 est dans `requirements-dev.txt` et pas dans `requirements.txt` : il n'arrive jamais dans l'image de production.
 
-**b. Commits signés.** J'utilise une clé SSH dédiée (`~/.ssh/id_ed25519_signing`), configurée au niveau du dépôt
-(`gpg.format ssh`, `user.signingkey`, `commit.gpgsign true`). La règle `required_signatures` a été ajoutée au
-ruleset. Les trois premiers commits signés de la [PR #8](https://github.com/hm-950/vincitasks/pull/8) sont d'abord
-apparus `Unverified` avec le motif `unknown_key` : j'avais déclaré la clé sur GitHub comme clé d'authentification,
-pas comme `Signing Key`. Une fois la clé ajoutée avec le bon type, GitHub a revérifié les mêmes commits
-(`verified=true reason=valid`) sans réécriture d'historique. L'adresse d'auteur est l'adresse `noreply` de GitHub,
-ce qui évite de publier mon e-mail. Sans signature, `user.name` et `user.email` sont du texte libre : n'importe qui
-peut écrire un commit au nom d'un collègue. La signature prouve que l'auteur avait la clé, ce qui compte lors d'un
-audit ou après un incident.
+**b. Commits signés.** Clé SSH dédiée (`~/.ssh/id_ed25519_signing`) configurée au niveau du dépôt (`gpg.format
+ssh`, `user.signingkey`, `commit.gpgsign true`), et règle `required_signatures` dans le ruleset. Les premiers commits
+de la [PR #8](https://github.com/hm-950/vincitasks/pull/8) sont apparus `Unverified` (`unknown_key`) : la clé était
+déclarée comme clé d'authentification et pas comme `Signing Key`. Une fois corrigé, GitHub les a revérifiés sans
+réécrire l'historique. Sans signature, `user.name` et `user.email` sont du texte libre : n'importe qui peut écrire
+un commit au nom d'un collègue. La signature prouve que l'auteur avait la clé, ce qui compte lors d'un audit.
 
 **c. Équivalent GitLab CI.** J'ai écrit `.gitlab-ci.yml` pour comparer. Sa syntaxe est validée mais il n'a pas été
 exécuté, faute de projet GitLab miroir.
@@ -133,8 +130,6 @@ les permissions : côté GitLab, le périmètre du jeton se règle hors du fichi
 
 - Les commits signés restaient `Unverified` alors que `git log --show-signature` les validait en local : il
   manquait la clé en type `Signing Key` sur GitHub (voir bonus b).
-- Ma première capture était vide : la commande lisait un presse-papier sans image. Le terminal est ensuite resté
-  bloqué sur `>>` à cause de l'apostrophe de « d'écran », qui ouvrait une chaîne jamais refermée.
 - Sous Git Bash, `gh api /repos/...` échoue parce que le shell transforme le chemin. Il faut écrire `gh api
   repos/...`.
 
@@ -184,8 +179,7 @@ numéro de version sur un tag. Le cache `type=gha` en mode `max` garde aussi les
 
 Le tag `v1.0.0` a publié `ghcr.io/hm-950/vincitasks` sous les tags `1.0.0`, `sha-e4f2dd1` et `latest`, tous avec le
 digest `sha256:d97680c6f25c593497c59b114899058257be697b32eb084bd9b5c282d997945a`. Un tag peut être déplacé vers une
-autre image, un digest non : c'est l'empreinte du contenu. Pour un déploiement reproductible, il faut référencer le
-digest.
+autre image, un digest non : c'est l'empreinte du contenu. Un déploiement reproductible référence le digest.
 
 ### TP 2B · Déploiement continu en recette et en production
 
@@ -202,11 +196,9 @@ j'aurais pu déployer en production sans approbation.
 Côté fichiers, `.gitattributes` force les `*.sh` en LF : un script en CRLF casse sur le runner Linux à cause du
 `\r`. Les scripts sont lancés avec `bash scripts/...` parce que Git sous Windows ne garde pas le droit d'exécution.
 
-- `scripts/deploy.sh <env> <image>` remplace le conteneur `vincitasks-<env>` et lance la nouvelle image sur le port
-  8000.
+- `scripts/deploy.sh <env> <image>` remplace le conteneur `vincitasks-<env>` et lance la nouvelle image (port 8000).
 - `scripts/smoke-test.sh <version>` interroge `/health` jusqu'à 20 fois toutes les 2 s et ne réussit que si la
-  **bonne version** répond. Une ancienne version restée en place passerait un simple test de disponibilité, pas
-  celui-ci.
+  **bonne version** répond : une ancienne version restée en place passerait un simple test de disponibilité.
 
 Je les ai testés en local avant de les brancher sur le pipeline :
 
@@ -246,7 +238,6 @@ PR #12 (heure de Paris) :
 La partie automatique prend environ 40 s ; le reste des 4 min 12 s, c'est l'attente de la décision. C'est voulu.
 
 ![Production en attente d'approbation](docs/captures/etape7-attente-approbation.png)
-
 ![Résumé du déploiement en production](docs/captures/etape7-resume-deploiement.png)
 
 Le run affichait un avertissement : `actions/checkout@v4` et les actions `docker/*` ciblent Node.js 20, déprécié,
@@ -264,9 +255,8 @@ n'existe donc que pour du code réellement déployé. Le checkout a besoin de `f
 **Pourquoi 1.1.0.** Entre `v1.0.0` et `v1.1.0` il y a le déploiement continu (`c71eeb2`), la release automatique et
 le rollback (`87043d0`), et de la documentation. Le contrat de l'API ne change pas : un client de la 1.0.0 marche
 sans modification, donc pas de majeure. Ce ne sont pas non plus des correctifs mais de nouvelles capacités, donc
-une mineure. Petite précision : l'énoncé présente la 1.1.0 comme la version qui apporte `priority`, mais dans mon
-dépôt ce champ date du jour 1 et était déjà dans la 1.0.0 (`git show v1.0.0:app/routes.py`). Si ça avait été le
-cas, ça aurait aussi été une mineure : champ optionnel, valeur par défaut `normale`.
+une mineure. L'énoncé associe `priority` à la 1.1.0, mais ce champ était déjà dans ma 1.0.0 (`git show
+v1.0.0:app/routes.py`) ; ce serait de toute façon une mineure (champ optionnel, défaut `normale`).
 
 **Rollback.** `rollback.yml` se lance à la main avec une entrée `version`, tourne dans l'environnement `production`
 (donc avec approbation) et n'a que `contents: read` et `packages: read`. Il vérifie que l'image existe (`docker
@@ -348,7 +338,6 @@ la PR, qui ne font que supprimer les secrets. Sur un scan complet de `main` ([ru
 `7f448d3` contient toujours les valeurs. Retirer un secret du code ne le retire pas de Git.
 
 ![Scan complet de l'historique en échec](docs/captures/tp3a-gitleaks-ci-echec.png)
-
 ![Les deux secrets trouvés dans le commit 7f448d3](docs/captures/tp3a-gitleaks-ci-fuites.png)
 
 `.gitleaksignore` liste les deux empreintes avec la mention « révoquée le 2026-12-02 ». Pour moi ce fichier ne doit
@@ -439,7 +428,6 @@ bandit, sca et image sont rouges.
 | Semgrep | `dependabot-missing-cooldown` (3 alertes) | `.github/dependabot.yml:4, 12, 20` | Warning |
 
 ![Les trois alertes bandit](docs/captures/tp3b-bandit.png)
-
 ![Onglet Security › Code scanning](docs/captures/tp3b-code-scanning.png)
 
 pip-audit annonce « 25 known vulnerabilities in 4 packages », mais ce sont des doublons : il y a **13 CVE
@@ -461,10 +449,7 @@ distinctes**. Sévérités prises dans la base Trivy :
 | `libzstd1` (image Debian 13.8) | CVE-2026-124851 | **High** | 1.5.7+dfsg-1+deb13u1 |
 
 ![Sortie de pip-audit](docs/captures/tp3b-pip-audit.png)
-
 ![Vulnérabilité HIGH dans l'image](docs/captures/tp3b-trivy-image.png)
-
-Ma lecture de ces résultats :
 
 - Le job `sca` est bloqué par **pip-audit et pas par Trivy** : les 13 CVE sont Medium ou Low, sous le seuil de
   Trivy, alors que pip-audit n'a pas de seuil. Il est donc plus strict que R3, ce que je trouve défendable.
@@ -479,11 +464,9 @@ Je n'ai pas voulu lever ce verrou par une dérogation : c'est la correction qui 
 
 ### TP 3C · Remédiation, non-régression et conformité
 
-Un point d'honnêteté sur l'ordre : comme `main` était bloqué, j'ai corrigé le code et les dépendances un peu en
-avance, dans la PR [#34](https://github.com/hm-950/vincitasks/pull/34), en écrivant d'abord le test d'injection SQL.
-Pour le TP 3C (branche `fix/securite`, PR [#35](https://github.com/hm-950/vincitasks/pull/35)), j'ai regroupé les
-tests demandés dans `tests/test_security.py` et je les ai rejoués sur l'ancien code (commit `eded05a`) puis sur le
-code corrigé, pour garder la preuve « échec puis succès » sur chaque faille.
+`main` étant bloqué, j'ai corrigé le code et les dépendances en avance (PR [#34](https://github.com/hm-950/vincitasks/pull/34)).
+Pour le TP 3C (PR [#35](https://github.com/hm-950/vincitasks/pull/35)), j'ai regroupé les tests dans
+`tests/test_security.py` et je les ai rejoués sur l'ancien code (`eded05a`) puis sur le code corrigé.
 
 **Étape 9 · Corriger le code.**
 
@@ -534,17 +517,17 @@ mémoire de quelqu'un.
 | --- | --- | --- | --- | --- |
 | R1 Secrets | gitleaks sur tout l'historique, hook pre-commit gitleaks, Secret scanning + Push protection | job `Secrets (gitleaks)` (obligatoire), poste du développeur, GitHub | runs gitleaks, `.gitleaksignore` daté | une phrase lisible comme l'ancienne `SECRET_KEY` passe ; le hook peut être absent ; la révocation sous 24 h reste manuelle |
 | R2 Revue et approbation | PR obligatoire, conversations résolues, approbation de l'environnement `production` | ruleset `protection-main`, job `deploy-production` | historique des PR, approbations tracées dans Actions | **partiellement couverte** : je suis seul, donc 0 approbation de PR et « prevent self-review » désactivé. Proposition : 1 approbation minimum et self-review interdit dès qu'on est deux |
-| R3 Vulnérabilités High/Critical | pip-audit, Trivy fs et Trivy image, scan hebdomadaire | jobs `SCA` et `Image` (obligatoires), cron du lundi | logs des jobs, Code scanning | un scan du lundi qui échoue ne retire pas la version déjà en production ; `ignore-unfixed` masque les failles sans correctif |
-| R4 Analyse du code | bandit (bloquant dès Medium), Semgrep et CodeQL (rapport), règle maison `debug=True` | jobs `SAST (bandit)` obligatoire, `SAST (semgrep)`, `SAST (codeql)` | SARIF dans Code scanning | Semgrep et CodeQL ne bloquent pas : une alerte Medium vue seulement par eux passe. Proposition : rendre Semgrep bloquant sur ERROR |
+| R3 Vulnérabilités High/Critical | pip-audit, Trivy fs et Trivy image, scan quotidien | jobs `SCA` et `Image` (obligatoires), cron de 2 h | logs des jobs, Code scanning | un scan nocturne qui échoue ne retire pas la version déjà en production ; `ignore-unfixed` masque les failles sans correctif |
+| R4 Analyse du code | bandit (bloquant dès Medium), Semgrep et CodeQL (rapport), règle maison `debug=True` | jobs `SAST (bandit)` obligatoire, `SAST (semgrep)`, `SAST (codeql)` (main et nuit, depuis le jour 4) | SARIF dans Code scanning | Semgrep et CodeQL ne bloquent pas : une alerte Medium vue seulement par eux passe. Proposition : rendre Semgrep bloquant sur ERROR |
 | R5 Images | base `python:3.12-slim`, uid 10001, scan Trivy, signature cosign | Dockerfile, job `Image`, `cd.yml` | scan de l'image, signature vérifiée avant déploiement | le scan porte sur l'image construite en PR ; `cd.yml` reconstruit l'image à la fusion sans la rescanner. Proposition : scanner dans `cd.yml` avant le push |
 | R6 SBOM | SBOM CycloneDX généré par Trivy | job `Image (trivy, SBOM)` | artefact `sbom-cyclonedx` | gardé 90 jours seulement et pas rattaché à la release. Proposition : joindre le SBOM à la release (`gh release upload`) ou en attestation cosign |
 | R7 Moindre privilège, coffre | `permissions: {}` puis droits par job, `persist-credentials: false`, actions épinglées par SHA, secret d'environnement | tous les workflows, environnement `production` | fichiers de workflow relus en PR, `SECRET_KEY: ***` dans les logs | les secrets GitHub ne sont pas un vrai coffre (pas de rotation automatique ni d'audit fin). Proposition : Vault ou un gestionnaire cloud via OIDC |
 | R8 Dérogations | `.trivyignore` avec `exp:` | job `Image` et `SCA` | fichier versionné, relu en PR | la validation du RSSI n'est qu'un commentaire ; `.gitleaksignore` et `# nosec` n'expirent pas. Proposition : faire approuver ces fichiers via CODEOWNERS par le RSSI |
-| R9 Tests dynamiques | **non couverte** | aucun | aucune | aucun DAST sur la recette. Proposition : un scan OWASP ZAP baseline sur la recette avant `deploy-production` (prévu au jour 4) |
+| R9 Tests dynamiques | ZAP baseline avec `zap-rules.tsv` (jour 4), test des en-têtes, test IAST | `dast.yml` sur les PR applicatives et après chaque CD | artefact `rapport-zap`, runs DAST | **partielle** : scan passif sans authentification ; après le CD il ne bloque plus la production et le check n'est pas obligatoire. Proposition : job ZAP dans `cd.yml` entre recette et production, scan actif la nuit |
 | R10 Conservation 90 jours | rétention par défaut des logs Actions, `retention-days: 90` sur le SBOM | paramètres du dépôt, `upload-artifact` | expiration affichée sur l'artefact (2 mars 2027) | un administrateur peut réduire la rétention ; rien n'est exporté hors de GitHub. Proposition : archiver logs et preuves dans un stockage externe |
 
-Ce tableau m'a surtout montré que « contrôlé » ne veut pas dire « conforme ». R2 et R9 sont les deux vrais trous :
-le premier vient de mon travail en solo, le second sera traité au jour 4.
+Ce tableau m'a surtout montré que « contrôlé » ne veut pas dire « conforme ». R2 et R9 étaient les deux vrais trous :
+le premier vient de mon travail en solo, le second est en partie comblé au jour 4.
 
 **Bonus.**
 
@@ -560,8 +543,7 @@ le premier vient de mon travail en solo, le second sera traité au jour 4.
   supplémentaire, là où il m'a fallu en écrire une pour Semgrep. J'ai ensuite exclu `.semgrep/` de CodeQL
   (`paths-ignore`). Ma lecture : CodeQL compile une base de données du code et suit les flux de données entre
   fonctions, il est plus précis mais plus lent et limité aux langages supportés. Semgrep est plus rapide et
-  beaucoup plus facile à étendre. Je n'ai pas pu comparer les deux sur l'ancien code (il aurait fallu pousser une
-  branche avec le code vulnérable) ; la comparaison porte donc sur le code corrigé.
+  beaucoup plus facile à étendre. La comparaison porte sur le code corrigé.
 - *Signature cosign sans clé.* Le job `image` reçoit `id-token: write`. cosign échange le jeton OIDC du run contre un
   certificat éphémère et signe l'image **par digest**, sans aucune clé à stocker. Avant chaque déploiement,
   `cosign verify` vérifie que la signature vient bien de `cd.yml` de ce dépôt (identité du certificat et émetteur
@@ -574,3 +556,94 @@ le premier vient de mon travail en solo, le second sera traité au jour 4.
 ![Signature vérifiée avant la mise en production](docs/captures/tp3c-cosign-verify.png)
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
+
+### TP 4 · DAST, IAST et performance du pipeline
+
+**Étape 1 · DAST avec OWASP ZAP.** `dast.yml` (PR [#37](https://github.com/hm-950/vincitasks/pull/37)) se lance à
+la fin d'un CD réussi déclenché par un push sur `main` (`workflow_run`) ou à la main. Il construit l'image, la démarre
+sur le runner avec `scripts/deploy.sh`, crée une tâche, lance `zap-baseline.py -c zap-rules.tsv` et archive les
+rapports HTML et JSON même en cas d'échec. Semgrep a bloqué ma première version : un checkout du `head_sha` du run
+déclencheur, schéma classique des « pwn requests ». Le job prend `main`, déjà relu. Premier scan : 1 FAIL, 3 WARN.
+
+![Premier scan ZAP : la règle 10021 bloque](docs/captures/tp4-dast-echec.png)
+![Alertes du rapport HTML](docs/captures/tp4-zap-rapport.png)
+
+| Règle ZAP | Décision | Justification |
+| --- | --- | --- |
+| 10021 `X-Content-Type-Options` absent | FAIL | sans `nosniff`, un navigateur peut lire une réponse JSON comme du script (R9) |
+| 10038 CSP absente | FAIL (WARN au départ) | corrigée en une ligne ; en FAIL, toute régression bloque |
+| 10055 directive CSP sans repli | FAIL | apparue au 2e scan (voir étape 6) |
+| 90004 `Cross-Origin-Resource-Policy` | WARN | corrigée (`same-origin`), un futur front sur un autre domaine pourrait l'assouplir |
+| 10063 `Permissions-Policy` | WARN | l'API ne sert que du JSON, sans fonction du navigateur : risque faible, gardé visible |
+| 10049 contenu stockable en cache | IGNORE | informatif ; `Cache-Control: no-store` traite le vrai risque |
+
+**Étape 2 · Corriger et protéger.** `@app.after_request` (`app/__init__.py`) pose `nosniff`, la CSP `default-src
+'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'`, `Cache-Control: no-store` et
+`Cross-Origin-Resource-Policy: same-origin` sur toutes les réponses, 404 comprises (l'araignée de ZAP visite `/` et
+`/robots.txt`). `tests/test_en_tetes.py` les vérifie sur six routes, dont une 400 et une 404 (PR
+[#38](https://github.com/hm-950/vincitasks/pull/38)). Scan final : `FAIL-NEW: 0` et un WARN assumé (10063).
+
+![Scan ZAP final, rapport archivé](docs/captures/tp4-dast-succes.png)
+
+**Étape 3 · IAST pédagogique.** `test_iast.py` remplace `get_db` par une sonde qui intercepte chaque `execute()`,
+le **puits** SQL, puis envoie un **marqueur** (`ZZTAINTZZ`) dans le titre, la recherche et l'import YAML. Si le
+marqueur se retrouve dans le **texte** SQL et pas dans les paramètres liés, la donnée a suivi le **flux** jusqu'à la
+requête sans paramétrage : le test échoue et cite la requête. Sur le premier commit (`7f448d3`), la recherche échoue
+avec `LIKE '%ZZTAINTZZ%'` dans le SQL ; sur le code corrigé au jour 3, les trois cas passent. Il ne voit pas ce qui
+ne passe pas par `execute()` : `yaml.load`, `debug=True`, l'écoute sur `0.0.0.0`, les en-têtes, les dépendances et
+les secrets. Ni une route que les tests n'appellent pas, ni un marqueur encodé en chemin : il ne voit que le code joué.
+
+![Test IAST : code de départ puis code corrigé](docs/captures/tp4-iast-avant-apres.png)
+
+**Étape 4 · Performance du pipeline.** Médianes des jobs du 2 et du 3 décembre, relevées avec `gh api .../jobs` :
+
+| Workflow | Durée avant | Optimisation | Durée après |
+| --- | --- | --- | --- |
+| CI | 34 s | `concurrency` (déjà là depuis le jour 1), `timeout-minutes` | 34 s |
+| Sécurité (PR) | 61 s, dont CodeQL 52 s | CodeQL seulement sur `main`, la nuit (cron 2 h) et à la demande | 41 s |
+| CD (hors approbation) | 60 s | cache `type=gha` déjà en place, `timeout-minutes` | 60 s |
+| DAST | 74 s | cache buildx essayé (91 s), puis retiré (PR [#41](https://github.com/hm-950/vincitasks/pull/41)) | 75 s |
+
+Le vrai gain vient de CodeQL : 20 s de moins par PR, le scan complet restant sur `main` et chaque nuit. Le cache
+Docker a été une fausse bonne idée : 3 s gagnées sur le build, 20 s perdues avec `setup-buildx`, l'export du cache et
+le chargement de l'image, donc retiré. Les `timeout-minutes` coupent un job bloqué après 5 à 15 min au lieu de 6 h.
+J'ai écarté `paths-ignore` : une PR de doc attendrait des checks obligatoires jamais lancés.
+
+**Étape 5 · Indicateurs DORA et SLO.** Sortie de `python scripts/dora.py --jours 7` :
+
+```text
+Fréquence de déploiement : 23, soit 3.29 par jour
+Délai de mise en production : médiane 1.6 min
+Taux d'échec des changements : 4 % (1 rollback(s))
+Temps de restauration (rollback) : médiane 1.6 min
+=== Performance de la CI (99 exécutions) ===
+Durée médiane : 0.6 min, p95 : 0.9 min
+Taux de succès : 97 %
+SLO 95 % des CI < 10 min : respecté
+```
+
+![Sortie de dora.py](docs/captures/tp4-dora.png)
+
+Ces chiffres sont flatteurs à cause des hypothèses. Un *déploiement* est un run CD réussi : une PR qui ne touche que
+`RAPPORT.md` redéploie la même image et compte. Le *délai* part de la date du commit, l'heure de fusion avec un
+squash : le temps passé en PR disparaît. Un *échec* est un CD rouge ou un rollback : mon seul rollback était
+l'exercice du TP 2C, et l'échec DAST de l'étape 6 n'est pas compté. La *restauration* ignore le temps de détection.
+Pour une vraie équipe : compter les digests différents mis en production, partir du premier commit de la PR, relier
+les échecs aux incidents (alertes, DAST rouge, hotfix), regarder 30 à 90 jours, ajouter un SLO sur le CD.
+
+**Étape 6 · Analyse de cause d'un échec.**
+
+1. *Symptôme* : workflow DAST ([run 47093411724](https://github.com/hm-950/vincitasks/actions/runs/47093411724)),
+   job `DAST (ZAP baseline)`, étape `Scan ZAP baseline`, après la PR #39 : `FAIL-NEW: CSP: Failure to Define
+   Directive with No Fallback [10055] x 3`, code de sortie 1.
+2. *Composant défaillant* : le code (valeur de la CSP dans `app/__init__.py`), révélé par la configuration du scan.
+3. *Cinq pourquoi* : le scan échoue car la CSP n'a pas `base-uri` et la règle 10055 est en FAIL. `base-uri` manque
+   car, en traitant le WARN du scan précédent, j'ai ajouté `form-action` sans lire la fin du message, qui citait
+   « form-action, base-uri ». Les tests ne l'ont pas vu car `test_en_tetes.py` compare la CSP à la valeur que j'avais
+   écrite : un test miroir valide la même erreur. Le DAST ne tournait qu'après le CD. **Cause principale** : j'avais
+   pensé le DAST comme une vérification après coup, pas comme une porte avant la fusion.
+4. *Correction et contrôles* (PR [#40](https://github.com/hm-950/vincitasks/pull/40)) : `base-uri 'none'`, un test
+   par directive sans repli, indépendant de la valeur exacte, et le DAST aussi lancé sur les PR qui touchent `app/`,
+   le `Dockerfile`, `requirements.txt`, les règles ou le workflow (vert sur les PR #40 et #41).
+
+![Symptôme : la règle 10055 bloque le DAST](docs/captures/tp4-cause-symptome.png)
