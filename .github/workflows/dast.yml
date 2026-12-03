@@ -15,6 +15,7 @@ jobs:
   zap:
     name: DAST (ZAP baseline)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Uniquement apres un CD reussi declenche par un push sur main (ou a la main).
     # Jamais apres un run issu d'une PR : pas de code non relu execute ici.
     if: >
@@ -31,8 +32,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # Cache des couches dans le cache GitHub Actions, partage avec le CD :
+      # seules les couches modifiees sont reconstruites
       - name: Construction de l'image
-        run: docker build -t vincitasks:dast .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: vincitasks:dast
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       # Recette simulee sur le runner, comme au jour 2
       - name: Demarrage de l'application

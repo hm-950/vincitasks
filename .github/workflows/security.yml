@@ -6,8 +6,9 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Chaque lundi a 6 h UTC : de nouvelles CVE apparaissent sans que le code change
-    - cron: "0 6 * * 1"
+    # Chaque nuit a 2 h UTC : scan complet (CodeQL compris), et de nouvelles CVE
+    # apparaissent sans que le code change
+    - cron: "0 2 * * *"
   workflow_dispatch:
 
 # Aucun droit par defaut : chaque job declare le strict necessaire.
@@ -21,6 +22,7 @@ jobs:
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       # Lecture de la liste des commits d'une PR (API) par gitleaks-action
@@ -43,6 +45,7 @@ jobs:
   sast:
     name: SAST (semgrep)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       security-events: write
@@ -74,6 +77,10 @@ jobs:
   codeql:
     name: SAST (codeql)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Job le plus long (pres d'une minute) : pas a chaque PR, seulement sur main,
+    # la nuit et a la demande. Semgrep et bandit restent sur chaque PR.
+    if: github.event_name != 'pull_request'
     permissions:
       contents: read
       security-events: write
@@ -99,6 +106,7 @@ jobs:
   bandit:
     name: SAST (bandit)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -120,6 +128,7 @@ jobs:
   sca:
     name: SCA (pip-audit, trivy)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -152,6 +161,7 @@ jobs:
   image:
     name: Image (trivy, SBOM)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -159,8 +169,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # Cache des couches dans le cache GitHub Actions, partage avec le CD :
+      # seules les couches modifiees sont reconstruites
       - name: Construction de l'image
-        run: docker build -t vincitasks:scan .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: vincitasks:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Analyse de l'image (trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
