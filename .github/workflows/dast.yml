@@ -1,12 +1,16 @@
 name: DAST
 
 # Scan dynamique de l'application demarree (PSSI R9). Lance a la fin du
-# workflow CD, ou a la main pour rejouer un scan.
+# workflow CD, sur les PR qui touchent l'application, ou a la main.
 on:
   workflow_run:
     workflows: [CD]
     types: [completed]
     branches: [main]
+  # Detection au plus tot : sur les PR qui touchent l'application ou les regles
+  pull_request:
+    branches: [main]
+    paths: ["app/**", "zap-rules.tsv", "Dockerfile", "requirements.txt", ".github/workflows/dast.yml"]
   workflow_dispatch:
 
 permissions: {}
@@ -16,18 +20,18 @@ jobs:
     name: DAST (ZAP baseline)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Uniquement apres un CD reussi declenche par un push sur main (ou a la main).
-    # Jamais apres un run issu d'une PR : pas de code non relu execute ici.
+    # Apres un CD reussi declenche par un push sur main, sur une PR ou a la main.
+    # Sur PR, le jeton est en lecture seule et aucun secret n'est utilise.
     if: >
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push')
     permissions:
       contents: read
     steps:
-      # Pas de ref : on prend main (code relu et fusionne), et non le head_sha
-      # du run declencheur, comme le recommande la regle Semgrep
-      # workflow-run-target-code-checkout
+      # Pas de ref : apres le CD on prend main (code relu et fusionne), et non le
+      # head_sha du run declencheur (regle Semgrep workflow-run-target-code-checkout).
+      # Sur une PR, c'est le commit de fusion de la PR.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
