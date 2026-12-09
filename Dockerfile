@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Etape build : installation des dependances dans /install ----
-FROM python:3.12-slim AS build
+FROM python:3.13-slim AS build
 
 WORKDIR /build
 
@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 
 # ---- Image finale : uniquement le resultat de l'etape build + le code ----
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
